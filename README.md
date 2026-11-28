@@ -29,6 +29,9 @@ same setup. The audio library itself is never written to.
   written to `~/.musshic/agent.sh` on first connect.
 - **Single-list navigation** — one full-width list with a back/forward history.
   Folder views mix child folders and loose tracks.
+- **Instant back/forward** — folder listings are cached in memory for the
+  session. **Refresh inventory** in the menu clears the cache and rebuilds the
+  filter index.
 - **Home** — libraries, Liked songs and Liked albums in one place.
 - **Local or remote playback** — stream PCM to this workstation, or let a
   helper play through the server’s sound card. `--remote` or the `m` menu.
@@ -190,6 +193,20 @@ Home
   the selected track. Navigating elsewhere does not rewrite it.
 
 There is no separate queue view. The list you play from is the queue.
+
+## Caching and refresh
+
+Folder listings are cached in memory after they are fetched, so going back to
+an album’s parent, or forward into a folder you already visited, is instant.
+The cache lives for the session.
+
+- `r` refreshes the current listing (or reindexes the filter) and bypasses the
+  cached copy.
+- `m` → **Refresh inventory** clears all cached folders, drops the in-memory
+  filter index, and reloads the current view. Use it after adding or renaming
+  files on the server outside musshic.
+- The filter index still has its on-disk cache in
+  `$XDG_CACHE_HOME/musshic/`; Refresh inventory forces a fresh walk.
 
 ## Liked songs and albums
 
@@ -436,7 +453,7 @@ the same directory.
 | `P` | playlists |
 | `m` | menu (remote play, filter, resources, playlists, help, quit) |
 | `s` / `S` | save visible list / save as |
-| `r` | refresh listing or reindex filter |
+| `r` | refresh current listing / reindex filter (bypasses cache) |
 | `v` | toggle spectrum |
 | `g` / `G` | first / last entry |
 | `?` | in-app help |
@@ -449,6 +466,8 @@ the same directory.
 - No search or incremental filter yet.
 - Browser is sandboxed to resources; playlists and likes are trusted user data.
 - Hidden files and directories are not listed.
+- Folder listings are cached for the session; use `r` or Refresh inventory to
+  see external changes.
 - Remote seeking restarts the decoder, so there is a brief gap.
 - No gapless playback, ReplayGain, or crossfade.
 - Playlist writes are last-writer-wins.

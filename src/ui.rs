@@ -183,6 +183,7 @@ enum MenuAction {
     Filter,
     Resources,
     Playlists,
+    RefreshInventory,
     Help,
     Quit,
 }
@@ -329,6 +330,8 @@ struct App {
     list_tx: mpsc::Sender<ListResult>,
     list_rx: mpsc::Receiver<ListResult>,
     list_gen: u64,
+    dir_cache: HashMap<String, Vec<Entry>>,
+    refresh_pending: bool,
     page_step: isize,
     duration_tx: mpsc::Sender<Vec<(String, Option<f64>)>>,
     duration_rx: mpsc::Receiver<Vec<(String, Option<f64>)>>,
@@ -570,6 +573,8 @@ impl App {
             list_tx,
             list_rx,
             list_gen: 0,
+            dir_cache: HashMap::new(),
+            refresh_pending: false,
             page_step: 10,
             duration_tx,
             duration_rx,
@@ -620,12 +625,20 @@ impl App {
                     if self.filter.is_some() {
                         self.rebuild_filter();
                     }
-                    self.set_status(format!(
-                        "indexed {count} tracks{}",
-                        if cached { " (cached)" } else { "" }
-                    ));
+                    if self.refresh_pending {
+                        self.refresh_pending = false;
+                        self.set_status("inventory refreshed");
+                    } else {
+                        self.set_status(format!(
+                            "indexed {count} tracks{}",
+                            if cached { " (cached)" } else { "" }
+                        ));
+                    }
                 }
-                Err(err) => self.set_error(err),
+                Err(err) => {
+                    self.refresh_pending = false;
+                    self.set_error(err);
+                }
             }
         }
 
@@ -1104,12 +1117,22 @@ impl App {
     }
 
     fn request_listing(&mut self, path: String) {
+        self.request_listing_force(path, false);
+    }
+
+    fn request_listing_force(&mut self, path: String, force: bool) {
         if !self.browser.has_root() || is_virtual(&path) {
             return;
         }
         if !self.path_within_root(&path) {
             self.set_error("refusing to list outside the resource");
             return;
+        }
+        if !force {
+            if let Some(entries) = self.dir_cache.get(&path).cloned() {
+                self.apply_directory_entries(path, entries);
+                return;
+            }
         }
         self.list_gen = self.list_gen.wrapping_add(1);
         let generation = self.list_gen;
@@ -1181,55 +1204,87 @@ impl App {
             return;
         }
         let cwd = self.browser.cwd.clone();
-        self.request_listing(cwd);
+        self.refresh_pending = true;
+        self.set_status("refreshing…");
+        self.request_listing_force(cwd, true);
+    }
+
+    fn refresh_inventory(&mut self) {
+        self.dir_cache.clear();
+        self.library_index = None;
+        self.index_root.clear();
+        self.refresh_pending = true;
+        if self.filter.is_some() {
+            self.set_status("refreshing inventory…");
+            self.request_index(true);
+        } else if is_virtual(&self.browser.cwd) || !self.browser.has_root() {
+            self.load_virtual_list();
+            self.refresh_pending = false;
+            self.set_status("inventory refreshed");
+        } else {
+            let cwd = self.browser.cwd.clone();
+            self.set_status("refreshing inventory…");
+            self.request_listing_force(cwd, true);
+        }
     }
 
     fn apply_listing(&mut self, path: String, result: Result<Vec<Entry>, String>) {
         self.browser.loading = false;
         match result {
-            Ok(mut entries) => {
-                entries.retain(|entry| entry.is_dir || playlist::is_audio(&entry.name));
-                entries.sort_by(|a, b| {
-                    b.is_dir
-                        .cmp(&a.is_dir)
-                        .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-                });
-                if path != self.browser.root {
-                    entries.insert(
-                        0,
-                        Entry {
-                            name: "..".into(),
-                            is_dir: true,
-                            size: 0,
-                            mtime: 0,
-                            path: parent_path(&path),
-                        },
-                    );
-                }
-                self.browser.cwd = path;
-                self.browser.entries = entries;
-                let default = if self
-                    .browser
-                    .entries
-                    .first()
-                    .map(|entry| entry.name == "..")
-                    .unwrap_or(false)
-                {
-                    1.min(self.browser.entries.len().saturating_sub(1))
-                } else {
-                    0
-                };
-                self.browser.selected = self
-                    .pending_select
-                    .take()
-                    .map(|selected| selected.min(self.browser.entries.len().saturating_sub(1)))
-                    .unwrap_or(default);
-                self.request_durations_for_entries();
+            Ok(entries) => {
+                self.dir_cache.insert(path.clone(), entries.clone());
+                self.apply_directory_entries(path, entries);
             }
             Err(err) => {
                 self.pending_select = None;
+                self.refresh_pending = false;
                 self.set_error(err);
             }
+        }
+    }
+
+    fn apply_directory_entries(&mut self, path: String, mut entries: Vec<Entry>) {
+        self.browser.loading = false;
+        entries.retain(|entry| entry.is_dir || playlist::is_audio(&entry.name));
+        entries.sort_by(|a, b| {
+            b.is_dir
+                .cmp(&a.is_dir)
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        });
+        if path != self.browser.root {
+            entries.insert(
+                0,
+                Entry {
+                    name: "..".into(),
+                    is_dir: true,
+                    size: 0,
+                    mtime: 0,
+                    path: parent_path(&path),
+                },
+            );
+        }
+        self.browser.cwd = path;
+        self.browser.entries = entries;
+        let default = if self
+            .browser
+            .entries
+            .first()
+            .map(|entry| entry.name == "..")
+            .unwrap_or(false)
+        {
+            1.min(self.browser.entries.len().saturating_sub(1))
+        } else {
+            0
+        };
+        self.browser.selected = self
+            .pending_select
+            .take()
+            .map(|selected| selected.min(self.browser.entries.len().saturating_sub(1)))
+            .unwrap_or(default);
+        self.request_durations_for_entries();
+        if self.refresh_pending {
+            self.refresh_pending = false;
+            self.set_status("inventory refreshed");
         }
     }
 
@@ -1330,6 +1385,8 @@ impl App {
             KeyCode::Char('f') => self.open_filter_modal(),
             KeyCode::Char('r') => {
                 if self.filter.is_some() {
+                    self.refresh_pending = true;
+                    self.set_status("refreshing…");
                     self.request_index(true);
                 } else {
                     self.reload();
@@ -1461,6 +1518,10 @@ impl App {
                                 MenuAction::Filter => self.open_filter_modal(),
                                 MenuAction::Resources => self.open_resources(),
                                 MenuAction::Playlists => self.open_playlists(),
+                                MenuAction::RefreshInventory => {
+                                    self.popup = None;
+                                    self.refresh_inventory();
+                                }
                                 MenuAction::Help => self.popup = Some(Popup::Help),
                                 MenuAction::Quit => self.should_quit = true,
                             }
@@ -2290,6 +2351,12 @@ impl App {
             hint: "load a playlist from the server".into(),
             enabled: true,
             action: MenuAction::Playlists,
+        });
+        entries.push(MenuEntry {
+            label: "Refresh inventory".into(),
+            hint: "clear folder cache · rebuild index".into(),
+            enabled: true,
+            action: MenuAction::RefreshInventory,
         });
         entries.push(MenuEntry {
             label: "Help".into(),
