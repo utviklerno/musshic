@@ -38,6 +38,9 @@ same library and the same setup. The audio library itself is never written to.
 - **Spectrum analyser** — 4096-point FFT over the audio being played, 1/8-cell
   Unicode bars (`▁▂▃▄▅▆▇█`), log-spaced 30 Hz–18 kHz, smoothing and peak hold.
   In remote mode the levels are computed by the server helper and sent back.
+- **Library filter** — group by last added, album title, or artist. Artist
+  rows expand into albums beneath them; the songs for the selected artist or
+  album appear on the right.
 - **Omarchy theme aware** — `theme = "omarchy"` follows the active theme on each
   workstation, including light themes.
 - **Tab completion** for resource paths, including remote folders.
@@ -265,6 +268,7 @@ Press `m` to open the modal menu. It is a list of actions, designed to grow:
 
 - **Remote play** / **Play on this machine** — switch output, with the
   compatibility verdict shown inline
+- **Filter library** — order by last added, album title, or artist
 - **Resources** — named, sandboxed music folders
 - **Playlists** — load a playlist from the server
 - **Help** — key reference
@@ -286,6 +290,7 @@ with their reason instead of disappearing.
 | `←` / `→` | seek -5 / +5 seconds |
 | `n` / `p` | next / previous track |
 | `+` / `-` | volume |
+| `f` | filter the library (last added / album / artist) |
 | `a` | append selected file to the queue |
 | `d` | remove selected queue entry |
 | `c` | clear queue |
@@ -363,6 +368,37 @@ Resolution order: `~/.config/musshic/themes/<name>.toml`,
 `/usr/share/omarchy/themes/<name>/colors.toml`. A custom theme uses Omarchy’s
 keys (`background`, `foreground`, `accent`, `selection`, `muted`, `red`, …).
 
+## Filtering the library
+
+Press `f` to open the ordering modal:
+
+- **Last added** — albums ordered by their newest track
+- **Album title** — a flat album list, A–Z
+- **Artist** — artists with their albums nested one level beneath
+
+The left pane is the grouping; the right pane shows the songs for the selected
+artist or album and updates as you move. `Tab` switches between the tree and
+the songs, `Enter` on the tree moves to the songs, and `Enter` on a song plays
+that group (the group becomes the queue). `a` appends the selected song to the
+existing queue. `Esc` returns to the folder browser; the queue keeps playing.
+
+Opening the filter builds an index by walking the whole resource. The index is
+cached locally in `$XDG_CACHE_HOME/musshic/` (usually `~/.cache/musshic/`), so
+later opens are instant; `r` inside
+the filter re-walks the resource. On a remote host the walk runs on the server
+and travels as one listing.
+
+Artist and album come from the folder layout:
+
+```
+Music/Artist/Album/Track.flac     → Artist / Album
+Music/Artist/Album/CD2/02.flac    → Artist / Album   (disc folder skipped)
+Music/Album/Track.flac            → Unknown Artist / Album
+Music/Track.flac                  → Unknown Artist / Unknown Album
+```
+
+The index sees audio files only; hidden folders are skipped.
+
 ## Playlists
 
 Playlists are plain M3U files in `~/.musshic/playlists/` on the server.
@@ -422,6 +458,7 @@ paths are resolved on the connected host, not locally.
 - One host per session; switching hosts means restarting.
 - No search or incremental filter yet.
 - Browser is sandboxed to resources; playlists are trusted user data.
+- The filter derives artist/album from folder names, not embedded tags.
 - Queue changes stay in memory until saved (volume/theme/visualizer persist).
 - Hidden files and directories are not listed.
 - Remote seeking restarts the decoder, so there is a brief gap.

@@ -17,7 +17,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::config::{self, HostConfig};
 
 const AGENT: &str = include_str!("agent.sh");
-const AGENT_VERSION: &str = "3";
+const AGENT_VERSION: &str = "4";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PathKind {
@@ -35,6 +35,13 @@ pub struct Entry {
     #[allow(dead_code)]
     pub mtime: u64,
     pub path: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct WalkedFile {
+    pub path: String,
+    pub mtime: f64,
+    pub size: u64,
 }
 
 #[derive(Clone)]
@@ -273,8 +280,22 @@ impl Transport {
         }
     }
 
-    pub fn list_playlists(&self) -> Result<Vec<String>> {
+    /// Recursively list audio files below `path`, for the library filter.
+    pub fn walk_files(&self, path: &str) -> Result<Vec<WalkedFile>> {
         match &self.kind {
+            Kind::Local { .. } => {
+                let mut files = Vec::new();
+                walk_local(Path::new(path), &mut files)?;
+                Ok(files)
+            }
+            Kind::Ssh { .. } => {
+                let out = self.agent_checked(&["walk", path])?;
+                parse_walk(&String::from_utf8_lossy(&out))
+            }
+        }
+    }
+
+    pub fn list_playlists(&self) -> Result<Vec<String>> {        match &self.kind {
             Kind::Local { home } => {
                 let dir = home.join(".musshic/playlists");
                 if !dir.is_dir() {
@@ -543,8 +564,74 @@ fn list_dir_local(path: &str) -> Result<Vec<Entry>> {
     Ok(entries)
 }
 
-fn parse_listing(dir: &str, text: &str) -> Result<Vec<Entry>> {
-    let mut entries = Vec::new();
+fn walk_local(dir: &Path, out: &mut Vec<WalkedFile>) -> Result<()> {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(_) => return Ok(()),
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.starts_with('.') {
+            continue;
+        }
+        let file_type = match entry.file_type() {
+            Ok(file_type) => file_type,
+            Err(_) => continue,
+        };
+        let path = entry.path();
+        if file_type.is_dir() {
+            walk_local(&path, out)?;
+        } else if file_type.is_file() && crate::playlist::is_audio(&name) {
+            let meta = match entry.metadata() {
+                Ok(meta) => meta,
+                Err(_) => continue,
+            };
+            let mtime = meta
+                .modified()
+                .ok()
+                .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+                .map(|duration| duration.as_secs_f64())
+                .unwrap_or(0.0);
+            out.push(WalkedFile {
+                path: path.to_string_lossy().to_string(),
+                mtime,
+                size: meta.len(),
+            });
+        }
+    }
+    Ok(())
+}
+
+fn parse_walk(text: &str) -> Result<Vec<WalkedFile>> {
+    let mut files = Vec::new();
+    for line in text.lines() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let parts: Vec<&str> = line.splitn(4, '\t').collect();
+        let (mtime, size, path) = if parts.len() >= 4 && parts[2] == "B" {
+            let path = decode_b64(parts[3])?;
+            (parts[0], parts[1], path)
+        } else if parts.len() >= 3 {
+            (
+                parts[0],
+                parts[1],
+                parts[2..].join("\t"),
+            )
+        } else {
+            continue;
+        };
+        let mtime = mtime.parse::<f64>().unwrap_or(0.0);
+        let size = size.parse::<u64>().unwrap_or(0);
+        if path.is_empty() {
+            continue;
+        }
+        files.push(WalkedFile { path, mtime, size });
+    }
+    Ok(files)
+}
+
+fn parse_listing(dir: &str, text: &str) -> Result<Vec<Entry>> {    let mut entries = Vec::new();
     for line in text.lines() {
         if line.trim().is_empty() {
             continue;
