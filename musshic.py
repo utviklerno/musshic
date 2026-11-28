@@ -76,18 +76,35 @@ def draw_line(screen, y, text, attr=0):
 
 def prompt(screen, message):
     height, width = screen.getmaxyx()
-    if height < 2 or width < 4:
+    if height < 3 or width < 4:
         return ""
-    screen.move(height - 1, 0)
-    screen.clrtoeol()
-    draw_line(screen, height - 1, message)
     screen.timeout(-1)
-    curses.echo()
     curses.curs_set(1)
+    text = ""
     try:
-        return screen.getstr(height - 1, min(len(message), width - 2), 80).decode("utf-8", "replace").strip()
+        while True:
+            height, width = screen.getmaxyx()
+            if height < 3 or width < 4:
+                return ""
+            screen.move(height - 2, 0)
+            screen.clrtoeol()
+            draw_line(screen, height - 2, message)
+            screen.move(height - 1, 0)
+            screen.clrtoeol()
+            visible = text[-(width - 2):]
+            draw_line(screen, height - 1, visible)
+            screen.move(height - 1, len(visible))
+            screen.refresh()
+            key = screen.get_wch()
+            if key in ("\n", "\r", curses.KEY_ENTER):
+                return text.strip()
+            if key == "\x1b":
+                return ""
+            if key in ("\b", "\x7f", curses.KEY_BACKSPACE):
+                text = text[:-1]
+            elif isinstance(key, str) and " " <= key <= "~" and len(text) < 80:
+                text += key
     finally:
-        curses.noecho()
         curses.curs_set(0)
         screen.timeout(500)
 

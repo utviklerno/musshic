@@ -33,6 +33,9 @@ The selected directory is saved on the server in
 The directories and default configuration are created as needed. Supported
 extensions are MP3, FLAC, Ogg, Opus, M4A, AAC, WAV, WMA and AIFF; actual
 decoding depends on the local FFmpeg installation.
+Because playback uses a non-seekable stream, some files (notably M4A files with
+metadata at the end) may not be playable without first converting them to a
+streamable format.
 
 ## Controls
 

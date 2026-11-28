@@ -76,9 +76,9 @@ class ClientTests(unittest.TestCase):
 
     def test_prompt_waits_for_input_and_restores_timeout(self):
         screen = Mock()
-        screen.getmaxyx.return_value = (24, 80)
-        screen.getstr.return_value = b"Favorites"
-        with patch("musshic.curses.echo"), patch("musshic.curses.noecho"), patch("musshic.curses.curs_set"):
+        screen.getmaxyx.return_value = (24, 8)
+        screen.get_wch.side_effect = [*("Favorites"), "\n"]
+        with patch("musshic.curses.curs_set"):
             self.assertEqual(prompt(screen, "Playlist: "), "Favorites")
         self.assertEqual([call.args for call in screen.timeout.call_args_list], [(-1,), (500,)])
 
