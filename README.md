@@ -7,21 +7,7 @@ it on the server’s speakers. Likes, playlists, resources and preferences live
 on the server, so every workstation that logs in as the same SSH user sees the
 same setup. The audio library itself is never written to.
 
-```
- musshic  worker remote │ ▶ Midnight City   vol 65%
-┌ Home ───────────────────────────────────────────────────────────────────────┐
-│ ▸ Music                                                                     │
-│ ▸ Audiobooks                                                                │
-│ ▸ Liked songs (12)                                                          │
-│ ▸ Liked albums (3)                                                          │
-└─────────────────────────────────────────────────────────────────────────────┘
-┌ spectrum ───────────────────────────────────────────────────────────────────┐
-│                          ▁▂▄█▆▃▂▁     ▁▃▅█▇▄▂                                │
-│                      ▂▄▆███████▅▃▁ ▃▅██████▆▄▂                              │
-└─────────────────────────────────────────────────────────────────────────────┘
-██████████████████████░░░░░░░░░░░░░░░░  1:24 / 4:07
- ←/→ history · j/k/pgup/pgdn move · enter open/play · Shift+L like · m menu
-```
+![musshic screenshot](screenshot.png)
 
 ## Features
 
