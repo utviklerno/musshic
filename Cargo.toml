@@ -11,9 +11,11 @@ base64 = "0.22"
 cpal = "0.15"
 crossterm = "0.28"
 ratatui = "0.29"
+mpris-server = "0.11"
 rustfft = "6"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+tokio = { version = "1", features = ["rt", "time"] }
 toml = "0.8"
 
 [profile.release]

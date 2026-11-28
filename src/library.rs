@@ -85,7 +85,7 @@ fn is_disc_dir(name: &str) -> bool {
     }
 }
 
-fn derive_artist_album(root: &str, path: &str) -> (String, String) {
+pub fn derive_artist_album(root: &str, path: &str) -> (String, String) {
     let relative = path.strip_prefix(root).unwrap_or(path);
     let mut parts: Vec<&str> = relative
         .split('/')

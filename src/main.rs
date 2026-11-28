@@ -26,6 +26,7 @@ fn run() -> Result<()> {
 
     let mut host = None;
     let mut remote = false;
+    let mut no_mpris = false;
     let mut positionals: Vec<String> = Vec::new();
     let mut index = 0;
     while index < argv.len() {
@@ -36,6 +37,7 @@ fn run() -> Result<()> {
                 host = Some(value.clone());
             }
             "--remote" => remote = true,
+            "--no-mpris" => no_mpris = true,
             "--help" | "-h" => {
                 usage();
                 return Ok(());
@@ -60,7 +62,7 @@ fn run() -> Result<()> {
         // No command: flags imply play, otherwise show the help list.
         None => {
             if remote || host.is_some() {
-                ui::run(host, remote)
+                ui::run(host, remote, !no_mpris)
             } else {
                 usage();
                 Ok(())
@@ -75,32 +77,38 @@ fn run() -> Result<()> {
                 bail!("usage: musshic play [HOST] [--host NAME] [--remote]");
             }
             let host = merge_host(host, positionals.get(1).cloned())?;
-            ui::run(host, remote)
+            ui::run(host, remote, !no_mpris)
         }
         Some("init") => {
             no_extra("init", &positionals)?;
             no_remote(remote, "init")?;
+            no_mpris_only(no_mpris, "init")?;
             cmd_init(host)
         }
         Some("hosts") => {
             no_extra("hosts", &positionals)?;
             no_remote(remote, "hosts")?;
+            no_mpris_only(no_mpris, "hosts")?;
             cmd_hosts()
         }
         Some("playlist") => {
             no_remote(remote, "playlist")?;
+            no_mpris_only(no_mpris, "playlist")?;
             cmd_playlist(host, &positionals[1..])
         }
         Some("library") | Some("resources") => {
             no_remote(remote, "library")?;
+            no_mpris_only(no_mpris, "library")?;
             cmd_library(host, &positionals[1..])
         }
         Some("config") => {
             no_remote(remote, "config")?;
+            no_mpris_only(no_mpris, "config")?;
             cmd_config(host, &positionals[1..])
         }
         Some("selftest") => {
             no_remote(remote, "selftest")?;
+            no_mpris_only(no_mpris, "selftest")?;
             cmd_selftest(host, &positionals[1..])
         }
         Some(name) => {
@@ -112,7 +120,7 @@ fn run() -> Result<()> {
                 );
             }
             let host = merge_host(host, Some(name.to_string()))?;
-            ui::run(host, remote)
+            ui::run(host, remote, !no_mpris)
         }
     }
 }
@@ -133,6 +141,13 @@ fn no_extra(command: &str, positionals: &[String]) -> Result<()> {
             "{} does not take extra arguments (use --host NAME)",
             command
         );
+    }
+    Ok(())
+}
+
+fn no_mpris_only(no_mpris: bool, command: &str) -> Result<()> {
+    if no_mpris {
+        bail!("--no-mpris is only valid when opening the player ({command})");
     }
     Ok(())
 }
@@ -547,6 +562,7 @@ fn usage() {
     println!("Options");
     println!("  --host NAME, -H NAME  host profile or raw SSH target");
     println!("  --remote              play on the server's speakers");
+    println!("  --no-mpris            disable desktop media-key integration");
     println!("  -h, --help            show help");
     println!("  -V, --version         show version\n");
     println!("Examples");

@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use crate::config::{self, PlaybackConfig, ResourceConfig, ServerConfig, UiConfig};
 use crate::library::{self, LibraryIndex};
+use crate::mpris::{MediaCommand, MediaControls, MediaSnapshot};
 use crate::player::{Player, PlayerEvent};
 use crate::playlist;
 use crate::remote::{self, CompatState, RemoteCompat, RemoteSession};
@@ -293,9 +294,10 @@ struct App {
     probe_tx: mpsc::Sender<(String, Option<f64>)>,
     probe_rx: mpsc::Receiver<(String, Option<f64>)>,
     last_device_error: Option<String>,
+    media: Option<MediaControls>,
 }
 
-pub fn run(host_arg: Option<String>, remote_requested: bool) -> Result<()> {
+pub fn run(host_arg: Option<String>, remote_requested: bool, mpris_enabled: bool) -> Result<()> {
     let local = config::load_local()?;
     let host = config::resolve_host(&local, host_arg.as_deref());
 
@@ -357,7 +359,12 @@ pub fn run(host_arg: Option<String>, remote_requested: bool) -> Result<()> {
         }
     };
 
-    let mut app = App::new(transport, cfg, theme, output, durations, compat);
+    let media = if mpris_enabled {
+        MediaControls::start()
+    } else {
+        None
+    };
+    let mut app = App::new(transport, cfg, theme, output, durations, compat, media);
     if let Some(index) = app.cfg.library.default_index() {
         app.open_resource(index);
     } else {
@@ -449,6 +456,7 @@ impl App {
         output: Option<Output>,
         durations: HashMap<String, f64>,
         remote_compat: RemoteCompat,
+        media: Option<MediaControls>,
     ) -> Self {
         let volume = cfg.playback.volume;
         if let Some(output) = &output {
@@ -506,6 +514,7 @@ impl App {
             probe_tx,
             probe_rx,
             last_device_error: None,
+            media,
         }
     }
 
@@ -525,6 +534,7 @@ impl App {
     }
 
     fn tick(&mut self) {
+        self.handle_media_commands();
         while let Ok((generation, path, result)) = self.list_rx.try_recv() {
             if generation == self.list_gen {
                 self.apply_listing(path, result);
@@ -636,6 +646,149 @@ impl App {
                 PlayerEvent::Ready => {}
             }
         }
+
+        self.publish_media();
+        if let Some(error) = self.media.as_ref().and_then(|media| media.take_error()) {
+            self.set_error(error);
+        }
+    }
+
+    fn handle_media_commands(&mut self) {
+        loop {
+            let command = match self.media.as_ref().and_then(|media| media.poll()) {
+                Some(command) => command,
+                None => break,
+            };
+            match command {
+                MediaCommand::PlayPause => {
+                    if self.current.is_some() {
+                        self.toggle_pause();
+                    }
+                }
+                MediaCommand::Play => {
+                    let paused = self
+                        .output
+                        .as_ref()
+                        .map(|output| output.is_paused())
+                        .unwrap_or(false);
+                    let active = self
+                        .output
+                        .as_ref()
+                        .map(|output| output.is_active())
+                        .unwrap_or(false);
+                    if paused {
+                        self.toggle_pause();
+                    } else if !active {
+                        if let Some(index) = self.current.or_else(|| {
+                            if self.queue.is_empty() {
+                                None
+                            } else {
+                                Some(0)
+                            }
+                        }) {
+                            self.play_index(index, 0.0);
+                        }
+                    }
+                }
+                MediaCommand::Pause => {
+                    let paused = self
+                        .output
+                        .as_ref()
+                        .map(|output| output.is_paused())
+                        .unwrap_or(false);
+                    let active = self
+                        .output
+                        .as_ref()
+                        .map(|output| output.is_active())
+                        .unwrap_or(true);
+                    if active && !paused {
+                        self.toggle_pause();
+                    }
+                }
+                MediaCommand::Stop => {
+                    if let Some(output) = &self.output {
+                        output.stop();
+                    }
+                    self.set_status("stopped");
+                }
+                MediaCommand::Next => self.next_track(false),
+                MediaCommand::Previous => self.previous_track(),
+                MediaCommand::SeekBy(delta) => self.seek_by(delta),
+                MediaCommand::SetPosition(position) => {
+                    if let Some(index) = self.current {
+                        self.play_index(index, position.max(0.0));
+                    }
+                }
+                MediaCommand::SetVolume(volume) => {
+                    self.volume = volume.clamp(0.0, 1.5);
+                    if let Some(output) = &self.output {
+                        output.set_volume(self.volume);
+                    }
+                    self.cfg.playback.volume = self.volume;
+                    self.config_dirty = true;
+                    self.set_status(format!("volume {:.0}%", self.volume * 100.0));
+                }
+            }
+        }
+    }
+
+    fn publish_media(&self) {
+        let media = match &self.media {
+            Some(media) => media,
+            None => return,
+        };
+        let track = match self.current_track() {
+            Some(track) => track,
+            None => {
+                media.update(MediaSnapshot::default());
+                return;
+            }
+        };
+        let (artist, album) = if let Some(index) = &self.library_index {
+            match index.tracks.iter().find(|item| item.path == track.path) {
+                Some(item) => (item.artist.clone(), item.album.clone()),
+                None => library::derive_artist_album(&self.browser.root, &track.path),
+            }
+        } else {
+            library::derive_artist_album(&self.browser.root, &track.path)
+        };
+        let position = self
+            .output
+            .as_ref()
+            .map(|output| output.position_secs())
+            .unwrap_or(0.0);
+        let paused = self
+            .output
+            .as_ref()
+            .map(|output| output.is_paused())
+            .unwrap_or(false);
+        let active = self
+            .output
+            .as_ref()
+            .map(|output| output.is_active())
+            .unwrap_or(false);
+        let can_next = self
+            .current
+            .map(|index| index + 1 < self.queue.len())
+            .unwrap_or(false);
+        let can_prev = self
+            .current
+            .map(|index| index > 0 || self.queue.len() > 1)
+            .unwrap_or(false);
+
+        media.update(MediaSnapshot {
+            track_path: track.path.clone(),
+            title: track.title.clone(),
+            artist,
+            album,
+            duration_secs: self.duration(),
+            position_secs: position,
+            paused,
+            active,
+            can_next,
+            can_prev,
+            volume: self.volume,
+        });
     }
 
     fn request_listing(&mut self, path: String) {
