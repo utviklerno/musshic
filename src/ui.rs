@@ -2442,8 +2442,14 @@ impl App {
                     .add_modifier(Modifier::BOLD),
             )
             .highlight_symbol(" ");
+        let visible = area.height.saturating_sub(2) as usize;
         let mut state = ListState::default();
         state.select(Some(self.browser.selected));
+        *state.offset_mut() = centered_offset(
+            self.browser.selected,
+            self.browser.entries.len(),
+            visible,
+        );
         frame.render_stateful_widget(list, area, &mut state);
     }
 
@@ -2526,8 +2532,14 @@ impl App {
                     .add_modifier(Modifier::BOLD),
             )
             .highlight_symbol(" ");
+        let visible = area.height.saturating_sub(2) as usize;
         let mut state = ListState::default();
         state.select(Some(self.queue_selected));
+        *state.offset_mut() = centered_offset(
+            self.queue_selected,
+            self.queue.len(),
+            visible,
+        );
         frame.render_stateful_widget(list, area, &mut state);
     }
 
@@ -2611,8 +2623,14 @@ impl App {
                     .add_modifier(Modifier::BOLD),
             )
             .highlight_symbol(" ");
+        let visible = area.height.saturating_sub(2) as usize;
         let mut state = ListState::default();
         state.select(Some(filter.selected));
+        *state.offset_mut() = centered_offset(
+            filter.selected,
+            filter.rows.len(),
+            visible,
+        );
         frame.render_stateful_widget(list, area, &mut state);
     }
 
@@ -2704,10 +2722,11 @@ impl App {
                     .add_modifier(Modifier::BOLD),
             )
             .highlight_symbol(" ");
+        let visible = area.height.saturating_sub(2) as usize;
+        let selected = filter.song_selected.min(filter.songs.len() - 1);
         let mut state = ListState::default();
-        state.select(Some(
-            filter.song_selected.min(filter.songs.len() - 1),
-        ));
+        state.select(Some(selected));
+        *state.offset_mut() = centered_offset(selected, filter.songs.len(), visible);
         frame.render_stateful_widget(list, area, &mut state);
     }
 
@@ -2935,8 +2954,11 @@ impl App {
                         .fg(self.theme.accent)
                         .add_modifier(Modifier::BOLD),
                 );
+                let visible = layout[0].height as usize;
+                let selected = selected.min(options.len() - 1);
                 let mut state = ListState::default();
-                state.select(Some(selected.min(options.len() - 1)));
+                state.select(Some(selected));
+                *state.offset_mut() = centered_offset(selected, options.len(), visible);
                 frame.render_stateful_widget(list, layout[0], &mut state);
                 frame.render_widget(
                     Paragraph::new(Span::styled(
@@ -2979,9 +3001,12 @@ impl App {
                         .fg(self.theme.accent)
                         .add_modifier(Modifier::BOLD),
                 );
+                let visible = layout[0].height as usize;
                 let mut state = ListState::default();
                 if !entries.is_empty() {
-                    state.select(Some(selected.min(entries.len() - 1)));
+                    let selected = selected.min(entries.len() - 1);
+                    state.select(Some(selected));
+                    *state.offset_mut() = centered_offset(selected, entries.len(), visible);
                 }
                 frame.render_stateful_widget(list, layout[0], &mut state);
                 frame.render_widget(
@@ -3019,9 +3044,13 @@ impl App {
                         .fg(self.theme.accent)
                         .add_modifier(Modifier::BOLD),
                 );
+                let visible = layout[0].height as usize;
                 let mut state = ListState::default();
                 if !self.playlists.is_empty() {
-                    state.select(Some(selected.min(self.playlists.len() - 1)));
+                    let selected = selected.min(self.playlists.len() - 1);
+                    state.select(Some(selected));
+                    *state.offset_mut() =
+                        centered_offset(selected, self.playlists.len(), visible);
                 }
                 frame.render_stateful_widget(list, layout[0], &mut state);
                 frame.render_widget(
@@ -3076,11 +3105,16 @@ impl App {
                         .fg(self.theme.accent)
                         .add_modifier(Modifier::BOLD),
                 );
+                let visible = layout[0].height as usize;
                 let mut state = ListState::default();
                 if !self.cfg.library.resources.is_empty() {
-                    state.select(Some(
-                        selected.min(self.cfg.library.resources.len() - 1),
-                    ));
+                    let selected = selected.min(self.cfg.library.resources.len() - 1);
+                    state.select(Some(selected));
+                    *state.offset_mut() = centered_offset(
+                        selected,
+                        self.cfg.library.resources.len(),
+                        visible,
+                    );
                 }
                 frame.render_stateful_widget(list, layout[0], &mut state);
                 frame.render_widget(
@@ -3307,6 +3341,14 @@ fn format_time(seconds: f64) -> String {
     } else {
         format!("{minutes}:{seconds:02}")
     }
+}
+
+fn centered_offset(selected: usize, len: usize, visible: usize) -> usize {
+    if visible == 0 {
+        return 0;
+    }
+    let max_offset = len.saturating_sub(visible);
+    selected.saturating_sub(visible / 2).min(max_offset)
 }
 
 fn centered_rect(percent_x: u16, percent_y: u16, area: Rect) -> Rect {

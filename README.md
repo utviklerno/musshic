@@ -44,6 +44,8 @@ same library and the same setup. The audio library itself is never written to.
 - **Omarchy theme aware** — `theme = "omarchy"` follows the active theme on each
   workstation, including light themes.
 - **Tab completion** for resource paths, including remote folders.
+- **Centered scrolling** — the selected row stays in the middle of the list
+  whenever the list has enough rows above and below it.
 - **Plain M3U** playlists that `mpv`/VLC can also play on the server.
 
 ## Requirements
