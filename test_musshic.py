@@ -5,8 +5,9 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import Mock, patch
 
-from musshic import Server
+from musshic import Server, prompt
 
 
 REMOTE = Path(__file__).with_name("musshic_remote.py")
@@ -72,6 +73,14 @@ class ClientTests(unittest.TestCase):
         parsed = shlex.split(command[-1])
         self.assertEqual(parsed[:2], ["python3", "-c"])
         self.assertEqual(parsed[-2:], ["stream", "/Music/a'; touch /tmp/x.mp3"])
+
+    def test_prompt_waits_for_input_and_restores_timeout(self):
+        screen = Mock()
+        screen.getmaxyx.return_value = (24, 80)
+        screen.getstr.return_value = b"Favorites"
+        with patch("musshic.curses.echo"), patch("musshic.curses.noecho"), patch("musshic.curses.curs_set"):
+            self.assertEqual(prompt(screen, "Playlist: "), "Favorites")
+        self.assertEqual([call.args for call in screen.timeout.call_args_list], [(-1,), (500,)])
 
 
 if __name__ == "__main__":

@@ -81,6 +81,7 @@ def prompt(screen, message):
     screen.move(height - 1, 0)
     screen.clrtoeol()
     draw_line(screen, height - 1, message)
+    screen.timeout(-1)
     curses.echo()
     curses.curs_set(1)
     try:
@@ -88,6 +89,7 @@ def prompt(screen, message):
     finally:
         curses.noecho()
         curses.curs_set(0)
+        screen.timeout(500)
 
 
 def run_ui(screen, server):
