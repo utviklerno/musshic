@@ -5,7 +5,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear, Gauge, List, ListItem, ListState, Paragraph, Wrap};
 use ratatui::Frame;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::sync::mpsc;
 use std::thread;
@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use crate::config::{self, PlaybackConfig, ResourceConfig, ServerConfig, UiConfig};
 use crate::library::{self, LibraryIndex};
+use crate::likes::{LikedAlbum, LikedSong, Likes};
 use crate::mpris::{MediaCommand, MediaControls, MediaSnapshot};
 use crate::player::{Player, PlayerEvent};
 use crate::playlist;
@@ -23,10 +24,34 @@ use crate::transport::{Entry, PathKind, Transport};
 
 type ListResult = (u64, String, Result<Vec<Entry>, String>);
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Focus {
-    Browser,
-    Queue,
+const HOME_URI: &str = "musshic://home";
+const LIKED_SONGS_URI: &str = "musshic://liked-songs";
+const LIKED_ALBUMS_URI: &str = "musshic://liked-albums";
+const PLAYLIST_URI: &str = "musshic://playlist";
+const RESOURCE_URI: &str = "musshic://resource/";
+
+#[derive(Clone)]
+struct NavState {
+    cwd: String,
+    root: String,
+    root_name: String,
+    selected: usize,
+    playlist: Option<PlaylistView>,
+}
+
+#[derive(Clone)]
+struct PlaylistView {
+    name: String,
+    tracks: Vec<Track>,
+}
+
+enum LikeTarget {
+    Song(LikedSong),
+    Album(LikedAlbum),
+}
+
+fn is_virtual(cwd: &str) -> bool {
+    cwd.starts_with("musshic://")
 }
 
 struct Browser {
@@ -202,28 +227,38 @@ impl FilterMode {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum FilterFocus {
-    Tree,
-    Songs,
+#[derive(Clone)]
+enum FilterLevel {
+    Artists,
+    Albums { artist: String },
+    Tracks {
+        artist: String,
+        album: Option<String>,
+        label: String,
+    },
 }
 
 #[derive(Clone)]
 struct FilterRow {
     label: String,
-    indent: usize,
     artist: String,
     album: Option<String>,
+    path: Option<String>,
+}
+
+#[derive(Clone)]
+struct FilterSnapshot {
+    level: FilterLevel,
+    selected: usize,
 }
 
 struct FilterView {
     mode: FilterMode,
+    level: FilterLevel,
     rows: Vec<FilterRow>,
     selected: usize,
-    focus: FilterFocus,
     songs: Vec<Track>,
-    song_selected: usize,
-    group: String,
+    stack: Vec<FilterSnapshot>,
 }
 
 type IndexResult = Result<(String, bool, LibraryIndex), String>;
@@ -262,7 +297,6 @@ struct App {
     browser: Browser,
     queue: Vec<Track>,
     current: Option<usize>,
-    queue_selected: usize,
     output: Option<Output>,
     remote_compat: RemoteCompat,
     remote_checking: bool,
@@ -280,19 +314,25 @@ struct App {
     spectrum: Spectrum,
     visualizer: bool,
     volume: f32,
-    focus: Focus,
     status: Option<Status>,
     popup: Option<Popup>,
     playlists: Vec<String>,
     loaded_playlist: Option<String>,
+    playlist_view: Option<PlaylistView>,
+    likes: Likes,
+    history: Vec<NavState>,
+    forward: Vec<NavState>,
+    pending_select: Option<usize>,
+    filter_return: Option<NavState>,
     durations: HashMap<String, f64>,
     should_quit: bool,
     list_tx: mpsc::Sender<ListResult>,
     list_rx: mpsc::Receiver<ListResult>,
     list_gen: u64,
     page_step: isize,
-    probe_tx: mpsc::Sender<(String, Option<f64>)>,
-    probe_rx: mpsc::Receiver<(String, Option<f64>)>,
+    duration_tx: mpsc::Sender<Vec<(String, Option<f64>)>>,
+    duration_rx: mpsc::Receiver<Vec<(String, Option<f64>)>>,
+    probing: HashSet<String>,
     last_device_error: Option<String>,
     media: Option<MediaControls>,
 }
@@ -359,16 +399,31 @@ pub fn run(host_arg: Option<String>, remote_requested: bool, mpris_enabled: bool
         }
     };
 
+    let likes = match transport.read_likes() {
+        Ok(Some(text)) => match Likes::from_toml(&text) {
+            Ok(likes) => likes,
+            Err(err) => {
+                eprintln!("musshic: warning: {err:#}; starting with empty likes");
+                Likes::default()
+            }
+        },
+        Ok(None) => Likes::default(),
+        Err(err) => {
+            eprintln!("musshic: warning: could not read likes: {err:#}");
+            Likes::default()
+        }
+    };
+
     let media = if mpris_enabled {
         MediaControls::start()
     } else {
         None
     };
-    let mut app = App::new(transport, cfg, theme, output, durations, compat, media);
-    if let Some(index) = app.cfg.library.default_index() {
-        app.open_resource(index);
-    } else {
-        // Nothing is browsable until a named resource is added.
+    let mut app = App::new(
+        transport, cfg, theme, output, durations, compat, media, likes,
+    );
+    app.go_home();
+    if app.cfg.library.resources.is_empty() {
         app.popup = Some(Popup::Resources { selected: 0 });
     }
 
@@ -457,13 +512,14 @@ impl App {
         durations: HashMap<String, f64>,
         remote_compat: RemoteCompat,
         media: Option<MediaControls>,
+        likes: Likes,
     ) -> Self {
         let volume = cfg.playback.volume;
         if let Some(output) = &output {
             output.set_volume(volume);
         }
         let (list_tx, list_rx) = mpsc::channel();
-        let (probe_tx, probe_rx) = mpsc::channel();
+        let (duration_tx, duration_rx) = mpsc::channel();
         let (remote_tx, remote_rx) = mpsc::channel();
         let (index_tx, index_rx) = mpsc::channel();
         let visualizer = cfg.ui.visualizer != "off";
@@ -482,7 +538,6 @@ impl App {
             },
             queue: Vec::new(),
             current: None,
-            queue_selected: 0,
             output,
             remote_compat,
             remote_checking: false,
@@ -500,19 +555,25 @@ impl App {
             spectrum: Spectrum::new(64),
             visualizer,
             volume,
-            focus: Focus::Browser,
             status: None,
             popup: None,
             playlists: Vec::new(),
             loaded_playlist: None,
+            playlist_view: None,
+            likes,
+            history: Vec::new(),
+            forward: Vec::new(),
+            pending_select: None,
+            filter_return: None,
             durations,
             should_quit: false,
             list_tx,
             list_rx,
             list_gen: 0,
             page_step: 10,
-            probe_tx,
-            probe_rx,
+            duration_tx,
+            duration_rx,
+            probing: HashSet::new(),
             last_device_error: None,
             media,
         }
@@ -540,10 +601,13 @@ impl App {
                 self.apply_listing(path, result);
             }
         }
-        while let Ok((path, duration)) = self.probe_rx.try_recv() {
-            if let Some(seconds) = duration {
-                let key = self.duration_key(&path);
-                self.durations.insert(key, seconds);
+        while let Ok(results) = self.duration_rx.try_recv() {
+            for (path, duration) in results {
+                self.probing.remove(&path);
+                if let Some(seconds) = duration {
+                    let key = self.duration_key(&path);
+                    self.durations.insert(key, seconds);
+                }
             }
         }
         while let Ok(result) = self.index_rx.try_recv() {
@@ -744,7 +808,14 @@ impl App {
                 return;
             }
         };
-        let (artist, album) = if let Some(index) = &self.library_index {
+        let (artist, album) = if let Some(song) = self
+            .likes
+            .songs
+            .iter()
+            .find(|song| song.path == track.path)
+        {
+            (song.artist.clone(), song.album.clone())
+        } else if let Some(index) = &self.library_index {
             match index.tracks.iter().find(|item| item.path == track.path) {
                 Some(item) => (item.artist.clone(), item.album.clone()),
                 None => library::derive_artist_album(&self.browser.root, &track.path),
@@ -791,8 +862,249 @@ impl App {
         });
     }
 
+    fn go_home(&mut self) {
+        self.filter = None;
+        self.filter_return = None;
+        self.playlist_view = None;
+        self.browser.cwd = HOME_URI.into();
+        self.browser.root.clear();
+        self.browser.root_name = "Home".into();
+        self.pending_select = self.cfg.library.default_index();
+        self.browser.loading = false;
+        self.load_virtual_list();
+    }
+
+    fn virtual_entries(&self) -> Vec<Entry> {
+        let mut entries = Vec::new();
+        match self.browser.cwd.as_str() {
+            HOME_URI => {
+                for resource in &self.cfg.library.resources {
+                    entries.push(Entry {
+                        name: resource.name.clone(),
+                        is_dir: true,
+                        size: 0,
+                        mtime: 0,
+                        path: format!("{RESOURCE_URI}{}", resource.name),
+                    });
+                }
+                entries.push(Entry {
+                    name: format!("Liked songs ({})", self.likes.songs.len()),
+                    is_dir: true,
+                    size: 0,
+                    mtime: 0,
+                    path: LIKED_SONGS_URI.into(),
+                });
+                entries.push(Entry {
+                    name: format!("Liked albums ({})", self.likes.albums.len()),
+                    is_dir: true,
+                    size: 0,
+                    mtime: 0,
+                    path: LIKED_ALBUMS_URI.into(),
+                });
+            }
+            LIKED_SONGS_URI => {
+                for song in &self.likes.songs {
+                    let name = if song.title.is_empty() {
+                        playlist::title_for(&song.path)
+                    } else {
+                        song.title.clone()
+                    };
+                    entries.push(Entry {
+                        name,
+                        is_dir: false,
+                        size: 0,
+                        mtime: 0,
+                        path: song.path.clone(),
+                    });
+                }
+            }
+            LIKED_ALBUMS_URI => {
+                for album in &self.likes.albums {
+                    let name = if album.artist.is_empty() || album.artist == "Unknown Artist" {
+                        album.name.clone()
+                    } else {
+                        format!("{} · {}", album.name, album.artist)
+                    };
+                    entries.push(Entry {
+                        name,
+                        is_dir: true,
+                        size: 0,
+                        mtime: 0,
+                        path: album.path.clone(),
+                    });
+                }
+            }
+            PLAYLIST_URI => {
+                if let Some(view) = &self.playlist_view {
+                    for track in &view.tracks {
+                        entries.push(Entry {
+                            name: track.title.clone(),
+                            is_dir: false,
+                            size: 0,
+                            mtime: 0,
+                            path: track.path.clone(),
+                        });
+                    }
+                }
+            }
+            _ => {}
+        }
+        entries
+    }
+
+    fn load_virtual_list(&mut self) {
+        let selected = self.pending_select.take().unwrap_or(0);
+        self.browser.entries = self.virtual_entries();
+        self.browser.selected = selected.min(self.browser.entries.len().saturating_sub(1));
+        self.request_durations_for_entries();
+    }
+
+    fn navigate_virtual(&mut self, uri: &str, title: &str) {
+        self.push_history();
+        self.filter = None;
+        self.filter_return = None;
+        self.browser.cwd = uri.into();
+        self.browser.root.clear();
+        self.browser.root_name = title.into();
+        self.pending_select = None;
+        self.browser.loading = false;
+        self.load_virtual_list();
+    }
+
+    fn snapshot_nav(&self) -> NavState {
+        NavState {
+            cwd: self.browser.cwd.clone(),
+            root: self.browser.root.clone(),
+            root_name: self.browser.root_name.clone(),
+            selected: self.browser.selected,
+            playlist: self.playlist_view.clone(),
+        }
+    }
+
+    fn push_history(&mut self) {
+        let snapshot = self.snapshot_nav();
+        if !snapshot.cwd.is_empty() {
+            self.history.push(snapshot);
+        }
+        self.forward.clear();
+    }
+
+    fn navigate_back(&mut self) {
+        if self.filter.is_some() {
+            self.filter_back();
+            return;
+        }
+        match self.history.pop() {
+            Some(previous) => {
+                let current = self.snapshot_nav();
+                self.forward.push(current);
+                self.restore_nav(previous);
+            }
+            None => self.set_status("beginning of history"),
+        }
+    }
+
+    fn navigate_forward(&mut self) {
+        if self.filter.is_some() {
+            self.set_status("use backspace to leave a filter level");
+            return;
+        }
+        match self.forward.pop() {
+            Some(next) => {
+                let current = self.snapshot_nav();
+                self.history.push(current);
+                self.restore_nav(next);
+            }
+            None => self.set_status("end of history"),
+        }
+    }
+
+    fn restore_nav(&mut self, nav: NavState) {
+        self.filter = None;
+        self.filter_return = None;
+        self.playlist_view = nav.playlist;
+        self.browser.root = nav.root;
+        self.browser.root_name = nav.root_name;
+        self.browser.cwd = nav.cwd.clone();
+        self.pending_select = Some(nav.selected);
+        if is_virtual(&nav.cwd) {
+            self.browser.loading = false;
+            self.load_virtual_list();
+        } else {
+            self.browser.entries.clear();
+            self.browser.loading = true;
+            self.request_listing(nav.cwd);
+        }
+    }
+
+    fn resource_index_for_path(&self, path: &str) -> Option<usize> {
+        self.cfg
+            .library
+            .resources
+            .iter()
+            .enumerate()
+            .filter(|(_, resource)| {
+                let root = self.transport.expand(&resource.path);
+                let root = root.trim_end_matches('/');
+                path == root || path.starts_with(&format!("{root}/"))
+            })
+            .max_by_key(|(_, resource)| self.transport.expand(&resource.path).len())
+            .map(|(index, _)| index)
+    }
+
+    fn open_album_folder(&mut self, path: &str) {
+        let index = match self.resource_index_for_path(path) {
+            Some(index) => index,
+            None => {
+                self.set_error("that album is outside the configured resources");
+                return;
+            }
+        };
+        let resource = self.cfg.library.resources[index].clone();
+        let root = match self.transport.canonical_dir(&self.transport.expand(&resource.path)) {
+            Ok(root) => root,
+            Err(err) => {
+                self.set_error(format!("{err:#}"));
+                return;
+            }
+        };
+        let album = match self.transport.canonical_dir(path) {
+            Ok(album) => album,
+            Err(err) => {
+                self.set_error(format!("{err:#}"));
+                return;
+            }
+        };
+        let root_trimmed = root.trim_end_matches('/');
+        if album != root_trimmed && !album.starts_with(&format!("{root_trimmed}/")) {
+            self.set_error("that album is outside the resource");
+            return;
+        }
+        self.push_history();
+        self.filter = None;
+        self.filter_return = None;
+        self.browser.root = root;
+        self.browser.root_name = resource.name;
+        self.browser.cwd = album.clone();
+        self.pending_select = None;
+        self.browser.entries.clear();
+        self.browser.loading = true;
+        self.request_listing(album);
+    }
+
+    fn request_durations_for_entries(&mut self) {
+        let paths: Vec<String> = self
+            .browser
+            .entries
+            .iter()
+            .filter(|entry| !entry.is_dir)
+            .map(|entry| entry.path.clone())
+            .collect();
+        self.request_durations(paths);
+    }
+
     fn request_listing(&mut self, path: String) {
-        if !self.browser.has_root() {
+        if !self.browser.has_root() || is_virtual(&path) {
             return;
         }
         if !self.path_within_root(&path) {
@@ -836,7 +1148,6 @@ impl App {
                 self.browser.selected = 0;
                 self.browser.loading = true;
                 self.popup = None;
-                self.focus = Focus::Browser;
                 self.filter = None;
                 self.library_index = None;
                 self.index_root.clear();
@@ -862,6 +1173,10 @@ impl App {
     }
 
     fn reload(&mut self) {
+        if is_virtual(&self.browser.cwd) {
+            self.load_virtual_list();
+            return;
+        }
         if !self.browser.has_root() {
             return;
         }
@@ -893,19 +1208,28 @@ impl App {
                 }
                 self.browser.cwd = path;
                 self.browser.entries = entries;
-                self.browser.selected = if self
+                let default = if self
                     .browser
                     .entries
                     .first()
                     .map(|entry| entry.name == "..")
                     .unwrap_or(false)
                 {
-                    1.min(self.browser.entries.len() - 1)
+                    1.min(self.browser.entries.len().saturating_sub(1))
                 } else {
                     0
                 };
+                self.browser.selected = self
+                    .pending_select
+                    .take()
+                    .map(|selected| selected.min(self.browser.entries.len().saturating_sub(1)))
+                    .unwrap_or(default);
+                self.request_durations_for_entries();
             }
-            Err(err) => self.set_error(err),
+            Err(err) => {
+                self.pending_select = None;
+                self.set_error(err);
+            }
         }
     }
 
@@ -928,16 +1252,6 @@ impl App {
                     self.exit_filter();
                 } else {
                     self.status = None;
-                }
-            }
-            KeyCode::Tab => {
-                if self.filter.is_some() {
-                    self.toggle_filter_focus();
-                } else {
-                    self.focus = match self.focus {
-                        Focus::Browser => Focus::Queue,
-                        Focus::Queue => Focus::Browser,
-                    }
                 }
             }
             KeyCode::PageDown => {
@@ -993,16 +1307,16 @@ impl App {
             KeyCode::Char(' ') => self.toggle_pause(),
             KeyCode::Right => {
                 if self.filter.is_some() {
-                    self.set_filter_focus(FilterFocus::Songs);
+                    self.set_status("use backspace to leave a filter level");
                 } else {
-                    self.focus = Focus::Queue;
+                    self.navigate_forward();
                 }
             }
             KeyCode::Left => {
                 if self.filter.is_some() {
-                    self.set_filter_focus(FilterFocus::Tree);
+                    self.filter_back();
                 } else {
-                    self.focus = Focus::Browser;
+                    self.navigate_back();
                 }
             }
             KeyCode::Char(']') => self.seek_by(5.0),
@@ -1011,27 +1325,8 @@ impl App {
             KeyCode::Char('p') | KeyCode::Char(',') => self.previous_track(),
             KeyCode::Char('+') | KeyCode::Char('=') => self.change_volume(0.05),
             KeyCode::Char('-') | KeyCode::Char('_') => self.change_volume(-0.05),
-            KeyCode::Char('a') => {
-                if self.filter.is_some() {
-                    self.add_filter_song();
-                } else {
-                    self.add_selected();
-                }
-            }
-            KeyCode::Char('d') => {
-                if self.filter.is_none() {
-                    self.remove_selected_from_queue();
-                }
-            }
-            KeyCode::Char('c') => {
-                self.queue.clear();
-                self.current = None;
-                self.queue_selected = 0;
-                if let Some(output) = &self.output {
-                    output.stop();
-                }
-                self.set_status("queue cleared");
-            }
+            KeyCode::Char('L') => self.like_selected(),
+            KeyCode::Char('R') => self.unlike_selected(),
             KeyCode::Char('f') => self.open_filter_modal(),
             KeyCode::Char('r') => {
                 if self.filter.is_some() {
@@ -1056,7 +1351,6 @@ impl App {
                 });
             }
             KeyCode::Char('P') => self.open_playlists(),
-            KeyCode::Char('R') => self.open_resources(),
             KeyCode::Char('s') => self.save_current_playlist(),
             KeyCode::Char('S') => {
                 self.popup = Some(Popup::SaveAs {
@@ -1375,83 +1669,73 @@ impl App {
     }
 
     fn move_selection(&mut self, delta: isize) {
-        match self.focus {
-            Focus::Browser => {
-                if !self.browser.entries.is_empty() {
-                    let max = self.browser.entries.len() as isize - 1;
-                    self.browser.selected =
-                        (self.browser.selected as isize + delta).clamp(0, max) as usize;
-                }
-            }
-            Focus::Queue => {
-                if !self.queue.is_empty() {
-                    let max = self.queue.len() as isize - 1;
-                    self.queue_selected =
-                        (self.queue_selected as isize + delta).clamp(0, max) as usize;
-                }
-            }
+        if !self.browser.entries.is_empty() {
+            let max = self.browser.entries.len() as isize - 1;
+            self.browser.selected =
+                (self.browser.selected as isize + delta).clamp(0, max) as usize;
         }
     }
 
     fn select_edge(&mut self, end: bool) {
-        match self.focus {
-            Focus::Browser => {
-                if !self.browser.entries.is_empty() {
-                    self.browser.selected = if end {
-                        self.browser.entries.len() - 1
-                    } else {
-                        0
-                    };
-                }
-            }
-            Focus::Queue => {
-                if !self.queue.is_empty() {
-                    self.queue_selected = if end { self.queue.len() - 1 } else { 0 };
-                }
-            }
+        if !self.browser.entries.is_empty() {
+            self.browser.selected = if end {
+                self.browser.entries.len() - 1
+            } else {
+                0
+            };
         }
     }
 
     fn activate(&mut self) {
-        match self.focus {
-            Focus::Browser => {
-                let entry = match self.browser.entries.get(self.browser.selected) {
-                    Some(entry) => entry.clone(),
-                    None => return,
-                };
-                if entry.is_dir {
-                    self.focus = Focus::Browser;
-                    if entry.name == ".." {
-                        self.go_up();
-                    } else {
-                        self.enter_dir(entry.path);
-                    }
-                } else {
-                    self.play_from_browser(&entry.path);
+        let entry = match self.browser.entries.get(self.browser.selected) {
+            Some(entry) => entry.clone(),
+            None => return,
+        };
+        if entry.name == ".." {
+            self.navigate_back();
+            return;
+        }
+        if self.browser.cwd == HOME_URI {
+            if entry.path == LIKED_SONGS_URI {
+                self.navigate_virtual(LIKED_SONGS_URI, "Liked songs");
+            } else if entry.path == LIKED_ALBUMS_URI {
+                self.navigate_virtual(LIKED_ALBUMS_URI, "Liked albums");
+            } else if let Some(name) = entry.path.strip_prefix(RESOURCE_URI) {
+                if let Some(index) = self
+                    .cfg
+                    .library
+                    .resources
+                    .iter()
+                    .position(|resource| resource.name == name)
+                {
+                    self.push_history();
+                    self.open_resource(index);
                 }
             }
-            Focus::Queue => {
-                if self.queue_selected < self.queue.len() {
-                    self.play_index(self.queue_selected, 0.0);
-                }
+            return;
+        }
+        if self.browser.cwd == LIKED_ALBUMS_URI {
+            if entry.is_dir {
+                self.open_album_folder(&entry.path);
             }
+            return;
+        }
+        if self.browser.cwd == LIKED_SONGS_URI || self.browser.cwd == PLAYLIST_URI {
+            if !entry.is_dir {
+                self.play_from_browser(&entry.path);
+            }
+            return;
+        }
+        if entry.is_dir {
+            self.push_history();
+            self.enter_dir(entry.path);
+        } else {
+            self.play_from_browser(&entry.path);
         }
     }
 
     fn go_up(&mut self) {
-        if self.focus != Focus::Browser || !self.browser.has_root() {
-            return;
-        }
-        if self.browser.cwd == self.browser.root {
-            self.set_status("already at the resource root");
-            return;
-        }
-        let parent = parent_path(&self.browser.cwd);
-        if !self.path_within_root(&parent) {
-            self.set_status("already at the resource root");
-            return;
-        }
-        self.request_listing(parent);
+        self.navigate_back();
     }
 
     fn play_from_browser(&mut self, path: &str) {
@@ -1470,59 +1754,13 @@ impl App {
             .into_iter()
             .map(|entry| Track::new(entry.path))
             .collect();
-        self.loaded_playlist = None;
+        self.loaded_playlist = if self.browser.cwd == PLAYLIST_URI {
+            self.playlist_view.as_ref().map(|view| view.name.clone())
+        } else {
+            None
+        };
         self.current = None;
         self.play_index(start, 0.0);
-        self.focus = Focus::Queue;
-    }
-
-    fn add_selected(&mut self) {
-        if self.focus != Focus::Browser {
-            self.set_status("select a file in the browser to add it");
-            return;
-        }
-        if let Some(entry) = self.browser.entries.get(self.browser.selected) {
-            if entry.is_dir {
-                self.set_status("directories cannot be added directly");
-                return;
-            }
-            let track = Track::new(entry.path.clone());
-            self.queue.push(track);
-            self.queue_selected = self.queue.len() - 1;
-            self.set_status(format!("added 1 track (queue: {})", self.queue.len()));
-        }
-    }
-
-    fn remove_selected_from_queue(&mut self) {
-        if self.focus != Focus::Queue {
-            return;
-        }
-        let index = self.queue_selected;
-        if index >= self.queue.len() {
-            return;
-        }
-        let was_playing = self.current == Some(index);
-        self.queue.remove(index);
-        if self.queue.is_empty() {
-            self.current = None;
-            self.queue_selected = 0;
-            if let Some(output) = &self.output {
-                output.stop();
-            }
-        } else {
-            if let Some(current) = self.current {
-                if was_playing {
-                    self.current = Some(index.min(self.queue.len() - 1));
-                    if let Some(output) = &self.output {
-                        output.stop();
-                    }
-                } else if index < current {
-                    self.current = Some(current - 1);
-                }
-            }
-            self.queue_selected = index.min(self.queue.len() - 1);
-        }
-        self.set_status("removed track from queue");
     }
 
     fn play_index(&mut self, index: usize, seek: f64) {
@@ -1531,18 +1769,9 @@ impl App {
             None => return,
         };
         self.current = Some(index);
-        self.queue_selected = index;
-        self.focus = Focus::Queue;
         self.status = None;
-
         if !self.durations.contains_key(&self.duration_key(&track.path)) {
-            let tx = self.probe_tx.clone();
-            let transport = self.transport.clone();
-            let path = track.path.clone();
-            thread::spawn(move || {
-                let duration = transport.probe_duration(&path).ok();
-                let _ = tx.send((path, duration));
-            });
+            self.request_durations(vec![track.path.clone()]);
         }
 
         match &self.output {
@@ -1663,7 +1892,7 @@ impl App {
     fn apply_filter_mode(&mut self, mode: FilterMode) {
         let root = self.browser.root.clone();
         if root.is_empty() {
-            self.set_error("add a resource before filtering");
+            self.set_error("open a library before filtering");
             return;
         }
         self.popup = None;
@@ -1671,14 +1900,23 @@ impl App {
             self.library_index = None;
         }
         self.index_root = root;
+        if self.filter.is_none() {
+            self.filter_return = Some(self.snapshot_nav());
+        }
+        let level = if mode == FilterMode::Artist {
+            FilterLevel::Artists
+        } else {
+            FilterLevel::Albums {
+                artist: String::new(),
+            }
+        };
         self.filter = Some(FilterView {
             mode,
+            level,
             rows: Vec::new(),
             selected: 0,
-            focus: FilterFocus::Tree,
             songs: Vec::new(),
-            song_selected: 0,
-            group: String::new(),
+            stack: Vec::new(),
         });
         if self.library_index.is_some() {
             self.rebuild_filter();
@@ -1731,8 +1969,8 @@ impl App {
     }
 
     fn rebuild_filter(&mut self) {
-        let mode = match &self.filter {
-            Some(filter) => filter.mode,
+        let (mode, level) = match &self.filter {
+            Some(filter) => (filter.mode, filter.level.clone()),
             None => return,
         };
         let index = match &self.library_index {
@@ -1741,20 +1979,47 @@ impl App {
         };
 
         let mut rows: Vec<FilterRow> = Vec::new();
-        match mode {
-            FilterMode::LastAdded | FilterMode::Album => {
-                let mut albums: BTreeMap<(String, String), f64> = BTreeMap::new();
+        let mut songs: Vec<Track> = Vec::new();
+
+        match &level {
+            FilterLevel::Artists => {
+                let mut artists: BTreeMap<String, f64> = BTreeMap::new();
                 for track in &index.tracks {
-                    let key = (track.artist.clone(), track.album.clone());
-                    let newest = albums.entry(key).or_insert(0.0);
+                    let newest = artists.entry(track.artist.clone()).or_insert(0.0);
                     if track.mtime > *newest {
                         *newest = track.mtime;
                     }
                 }
-                let mut list: Vec<((String, String), f64)> = albums.into_iter().collect();
+                for (artist, _) in artists {
+                    rows.push(FilterRow {
+                        label: artist.clone(),
+                        artist,
+                        album: None,
+                        path: None,
+                    });
+                }
+            }
+            FilterLevel::Albums { artist } => {
+                let mut albums: BTreeMap<(String, String), (f64, String)> = BTreeMap::new();
+                for track in &index.tracks {
+                    if mode == FilterMode::Artist && !artist.is_empty() && track.artist != *artist
+                    {
+                        continue;
+                    }
+                    let key = (track.artist.clone(), track.album.clone());
+                    let entry = albums
+                        .entry(key)
+                        .or_insert_with(|| (0.0, library::album_dir(&track.path)));
+                    if track.mtime > entry.0 {
+                        entry.0 = track.mtime;
+                    }
+                }
+                let mut list: Vec<((String, String), (f64, String))> =
+                    albums.into_iter().collect();
                 if mode == FilterMode::LastAdded {
                     list.sort_by(|a, b| {
-                        b.1.partial_cmp(&a.1)
+                        b.1 .0
+                            .partial_cmp(&a.1 .0)
                             .unwrap_or(std::cmp::Ordering::Equal)
                     });
                 } else {
@@ -1765,218 +2030,173 @@ impl App {
                             .then_with(|| a.0 .0.to_lowercase().cmp(&b.0 .0.to_lowercase()))
                     });
                 }
-                for ((artist, album), _newest) in list {
+                for ((artist, album), (_, path)) in list {
+                    let label = if mode == FilterMode::Artist && !level_artist(&level).is_empty() {
+                        album.clone()
+                    } else {
+                        format!("{album} · {artist}")
+                    };
                     rows.push(FilterRow {
-                        label: format!("{album} · {artist}"),
-                        indent: 0,
+                        label,
                         artist,
                         album: Some(album),
+                        path: Some(path),
                     });
                 }
             }
-            FilterMode::Artist => {
-                let mut artists: BTreeMap<String, BTreeMap<String, f64>> = BTreeMap::new();
-                for track in &index.tracks {
-                    let albums = artists.entry(track.artist.clone()).or_default();
-                    let newest = albums.entry(track.album.clone()).or_insert(0.0);
-                    if track.mtime > *newest {
-                        *newest = track.mtime;
-                    }
-                }
-                for (artist, albums) in artists {
-                    rows.push(FilterRow {
-                        label: artist.clone(),
-                        indent: 0,
-                        artist: artist.clone(),
-                        album: None,
+            FilterLevel::Tracks {
+                artist, album, ..
+            } => {
+                let mut tracks: Vec<&crate::library::IndexedTrack> = index
+                    .tracks
+                    .iter()
+                    .filter(|track| {
+                        track.artist == *artist
+                            && album
+                                .as_ref()
+                                .map(|album| &track.album == album)
+                                .unwrap_or(true)
+                    })
+                    .collect();
+                if mode == FilterMode::LastAdded {
+                    tracks.sort_by(|a, b| {
+                        b.mtime
+                            .partial_cmp(&a.mtime)
+                            .unwrap_or(std::cmp::Ordering::Equal)
                     });
-                    for (album, _newest) in albums {
-                        rows.push(FilterRow {
-                            label: album.clone(),
-                            indent: 1,
-                            artist: artist.clone(),
-                            album: Some(album),
-                        });
-                    }
+                } else {
+                    tracks.sort_by(|a, b| {
+                        a.title.to_lowercase().cmp(&b.title.to_lowercase())
+                    });
                 }
+                songs = tracks
+                    .into_iter()
+                    .map(|track| Track {
+                        path: track.path.clone(),
+                        title: track.title.clone(),
+                    })
+                    .collect();
             }
         }
 
-        let selected = self
-            .filter
-            .as_ref()
-            .map(|filter| filter.selected)
-            .unwrap_or(0)
-            .min(rows.len().saturating_sub(1));
-        let focus = self
-            .filter
-            .as_ref()
-            .map(|filter| filter.focus)
-            .unwrap_or(FilterFocus::Tree);
-
-        self.filter = Some(FilterView {
-            mode,
-            rows,
-            selected,
-            focus,
-            songs: Vec::new(),
-            song_selected: 0,
-            group: String::new(),
-        });
-        self.refresh_filter_songs();
+        let mut paths = Vec::new();
+        if let Some(filter) = &mut self.filter {
+            filter.rows = rows;
+            filter.songs = songs;
+            let length = if matches!(filter.level, FilterLevel::Tracks { .. }) {
+                filter.songs.len()
+            } else {
+                filter.rows.len()
+            };
+            filter.selected = filter.selected.min(length.saturating_sub(1));
+            paths = filter
+                .songs
+                .iter()
+                .map(|track| track.path.clone())
+                .collect();
+        }
+        self.request_durations(paths);
     }
 
-    fn refresh_filter_songs(&mut self) {
-        let index = match &self.library_index {
-            Some(index) => index,
+    fn filter_enter(&mut self) {
+        let (level, selected) = match &self.filter {
+            Some(filter) => (filter.level.clone(), filter.selected),
             None => return,
         };
-        let (mode, row) = match &self.filter {
-            Some(filter) => (
-                filter.mode,
-                filter.rows.get(filter.selected).cloned(),
-            ),
-            None => return,
-        };
-        let row = match row {
-            Some(row) => row,
-            None => {
+        match level.clone() {
+            FilterLevel::Tracks { .. } => self.play_filter_song(),
+            FilterLevel::Artists => {
+                let row = match self.filter.as_ref().and_then(|f| f.rows.get(selected)) {
+                    Some(row) => row.clone(),
+                    None => return,
+                };
                 if let Some(filter) = &mut self.filter {
+                    filter.stack.push(FilterSnapshot {
+                        level,
+                        selected,
+                    });
+                    filter.level = FilterLevel::Albums {
+                        artist: row.artist,
+                    };
+                    filter.selected = 0;
                     filter.songs.clear();
-                    filter.group.clear();
                 }
-                return;
+                self.rebuild_filter();
             }
-        };
-
-        let mut tracks: Vec<&crate::library::IndexedTrack> = index
-            .tracks
-            .iter()
-            .filter(|track| {
-                track.artist == row.artist
-                    && row
-                        .album
-                        .as_ref()
-                        .map(|album| &track.album == album)
-                        .unwrap_or(true)
-            })
-            .collect();
-
-        match (mode, row.album.is_some()) {
-            (FilterMode::LastAdded, _) => tracks.sort_by(|a, b| {
-                b.mtime.partial_cmp(&a.mtime).unwrap_or(std::cmp::Ordering::Equal)
-            }),
-            (_, true) => tracks.sort_by(|a, b| {
-                a.title.to_lowercase().cmp(&b.title.to_lowercase())
-            }),
-            (_, false) => tracks.sort_by(|a, b| {
-                a.album
-                    .to_lowercase()
-                    .cmp(&b.album.to_lowercase())
-                    .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
-            }),
+            FilterLevel::Albums { .. } => {
+                let row = match self.filter.as_ref().and_then(|f| f.rows.get(selected)) {
+                    Some(row) => row.clone(),
+                    None => return,
+                };
+                if let Some(filter) = &mut self.filter {
+                    filter.stack.push(FilterSnapshot {
+                        level,
+                        selected,
+                    });
+                    filter.level = FilterLevel::Tracks {
+                        artist: row.artist,
+                        album: row.album.clone(),
+                        label: row.label,
+                    };
+                    filter.selected = 0;
+                    filter.rows.clear();
+                }
+                self.rebuild_filter();
+            }
         }
+    }
 
-        let songs: Vec<Track> = tracks
-            .into_iter()
-            .map(|track| Track {
-                path: track.path.clone(),
-                title: track.title.clone(),
-            })
-            .collect();
-        let group = row.label.clone();
-        if let Some(filter) = &mut self.filter {
-            filter.songs = songs;
-            filter.song_selected = 0;
-            filter.group = group;
+    fn filter_back(&mut self) {
+        let snapshot = self.filter.as_mut().and_then(|filter| filter.stack.pop());
+        match snapshot {
+            Some(snapshot) => {
+                if let Some(filter) = &mut self.filter {
+                    filter.level = snapshot.level;
+                    filter.selected = snapshot.selected;
+                    filter.songs.clear();
+                }
+                self.rebuild_filter();
+            }
+            None => self.exit_filter(),
         }
     }
 
     fn move_filter(&mut self, delta: isize) {
-        let mut tree_changed = false;
         if let Some(filter) = &mut self.filter {
-            match filter.focus {
-                FilterFocus::Tree => {
-                    if !filter.rows.is_empty() {
-                        let max = filter.rows.len() as isize - 1;
-                        filter.selected =
-                            (filter.selected as isize + delta).clamp(0, max) as usize;
-                        tree_changed = true;
-                    }
-                }
-                FilterFocus::Songs => {
-                    if !filter.songs.is_empty() {
-                        let max = filter.songs.len() as isize - 1;
-                        filter.song_selected =
-                            (filter.song_selected as isize + delta).clamp(0, max) as usize;
-                    }
-                }
+            let length = if matches!(filter.level, FilterLevel::Tracks { .. }) {
+                filter.songs.len()
+            } else {
+                filter.rows.len()
+            };
+            if length > 0 {
+                filter.selected =
+                    (filter.selected as isize + delta).clamp(0, length as isize - 1) as usize;
             }
-        }
-        if tree_changed {
-            self.refresh_filter_songs();
         }
     }
 
     fn select_filter_edge(&mut self, end: bool) {
-        let mut tree_changed = false;
         if let Some(filter) = &mut self.filter {
-            match filter.focus {
-                FilterFocus::Tree => {
-                    if !filter.rows.is_empty() {
-                        filter.selected = if end { filter.rows.len() - 1 } else { 0 };
-                        tree_changed = true;
-                    }
-                }
-                FilterFocus::Songs => {
-                    if !filter.songs.is_empty() {
-                        filter.song_selected = if end { filter.songs.len() - 1 } else { 0 };
-                    }
-                }
-            }
-        }
-        if tree_changed {
-            self.refresh_filter_songs();
-        }
-    }
-
-    fn set_filter_focus(&mut self, focus: FilterFocus) {
-        if let Some(filter) = &mut self.filter {
-            filter.focus = focus;
-        }
-    }
-
-    fn toggle_filter_focus(&mut self) {
-        if let Some(filter) = &mut self.filter {
-            filter.focus = match filter.focus {
-                FilterFocus::Tree => FilterFocus::Songs,
-                FilterFocus::Songs => FilterFocus::Tree,
+            let length = if matches!(filter.level, FilterLevel::Tracks { .. }) {
+                filter.songs.len()
+            } else {
+                filter.rows.len()
             };
+            if length > 0 {
+                filter.selected = if end { length - 1 } else { 0 };
+            }
         }
     }
 
     fn activate_filter(&mut self) {
-        let focus = match &self.filter {
-            Some(filter) => filter.focus,
-            None => return,
-        };
-        match focus {
-            FilterFocus::Tree => {
-                if let Some(filter) = &mut self.filter {
-                    if !filter.songs.is_empty() {
-                        filter.focus = FilterFocus::Songs;
-                    }
-                }
-            }
-            FilterFocus::Songs => self.play_filter_song(),
-        }
+        self.filter_enter();
     }
 
     fn play_filter_song(&mut self) {
         let (songs, selected) = match &self.filter {
-            Some(filter) if !filter.songs.is_empty() => (
+            Some(filter) if matches!(filter.level, FilterLevel::Tracks { .. }) && !filter.songs.is_empty() => (
                 filter.songs.clone(),
-                filter.song_selected.min(filter.songs.len() - 1),
+                filter.selected.min(filter.songs.len() - 1),
             ),
             _ => return,
         };
@@ -1986,21 +2206,31 @@ impl App {
         self.play_index(selected, 0.0);
     }
 
-    fn add_filter_song(&mut self) {
-        let track = match &self.filter {
-            Some(filter) => filter.songs.get(filter.song_selected).cloned(),
-            None => None,
-        };
-        if let Some(track) = track {
-            self.queue.push(track);
-            self.queue_selected = self.queue.len() - 1;
-            self.set_status(format!("added 1 track (queue: {})", self.queue.len()));
+    fn exit_filter(&mut self) {
+        self.filter = None;
+        let previous = self.filter_return.take();
+        match previous {
+            Some(nav) => self.restore_nav(nav),
+            None => self.set_status("browser"),
         }
     }
 
-    fn exit_filter(&mut self) {
-        self.filter = None;
-        self.set_status("browser");
+    fn filter_title(&self) -> String {
+        let filter = match &self.filter {
+            Some(filter) => filter,
+            None => return String::new(),
+        };
+        match &filter.level {
+            FilterLevel::Artists => format!(" filter · {} · artists ", filter.mode.label()),
+            FilterLevel::Albums { artist } => {
+                if filter.mode == FilterMode::Artist && !artist.is_empty() {
+                    format!(" filter · {artist} ")
+                } else {
+                    format!(" filter · {} ", filter.mode.label())
+                }
+            }
+            FilterLevel::Tracks { label, .. } => format!(" filter · {label} "),
+        }
     }
 
     fn menu_entries(&self) -> Vec<MenuEntry> {
@@ -2199,6 +2429,7 @@ impl App {
         self.persist_config();
 
         let index = self.cfg.library.resources.len() - 1;
+        self.push_history();
         self.open_resource(index);
         self.set_status(format!("added {name} · {path}"));
         true
@@ -2285,23 +2516,9 @@ impl App {
         self.persist_config();
 
         if self.browser.has_root() && self.browser.root_name == removed.name {
-            match self.cfg.library.default_index() {
-                Some(next) => self.open_resource(next),
-                None => {
-                    self.browser.root.clear();
-                    self.browser.root_name.clear();
-                    self.browser.cwd.clear();
-                    self.browser.entries.clear();
-                    self.browser.selected = 0;
-                    self.browser.loading = false;
-                    self.current = None;
-                    self.queue.clear();
-                    self.queue_selected = 0;
-                    if let Some(output) = &self.output {
-                        output.stop();
-                    }
-                }
-            }
+            self.go_home();
+        } else if self.browser.cwd == HOME_URI {
+            self.load_virtual_list();
         }
         self.set_status(format!("removed resource {}", removed.name));
     }
@@ -2318,21 +2535,32 @@ impl App {
     }
 
     fn load_playlist(&mut self, name: &str) {
-        let result = self.transport.read_playlist(name);
-        match result {
+        match self.transport.read_playlist(name) {
             Ok(text) => {
-                let paths = playlist::parse(&text);
-                self.queue = paths
+                let tracks: Vec<Track> = playlist::parse(&text)
                     .into_iter()
                     .map(|path| Track::new(self.transport.expand(&path)))
                     .collect();
+                let count = tracks.len();
+                self.playlist_view = Some(PlaylistView {
+                    name: name.to_string(),
+                    tracks: tracks.clone(),
+                });
+                self.push_history();
+                self.filter = None;
+                self.filter_return = None;
+                self.browser.cwd = PLAYLIST_URI.into();
+                self.browser.root.clear();
+                self.browser.root_name = format!("Playlist · {name}");
+                self.pending_select = None;
+                self.browser.loading = false;
+                self.load_virtual_list();
+                self.queue = tracks.clone();
                 self.current = None;
-                self.queue_selected = 0;
                 self.loaded_playlist = Some(name.to_string());
-                if self.queue.is_empty() {
+                if count == 0 {
                     self.set_status(format!("playlist {name} is empty"));
                 } else {
-                    let count = self.queue.len();
                     self.play_index(0, 0.0);
                     self.set_status(format!("loaded {name} ({count} tracks)"));
                 }
@@ -2341,24 +2569,68 @@ impl App {
         }
     }
 
-    fn save_current_playlist(&mut self) {
-        if let Some(name) = self.loaded_playlist.clone() {
-            self.save_playlist(&name);
-        } else if self.queue.is_empty() {
-            self.set_error("queue is empty");
-        } else {
-            self.popup = Some(Popup::SaveAs {
-                input: String::new(),
-            });
+    fn visible_track_paths(&self) -> Vec<String> {
+        if let Some(filter) = &self.filter {
+            if matches!(filter.level, FilterLevel::Tracks { .. }) {
+                return filter
+                    .songs
+                    .iter()
+                    .map(|track| track.path.clone())
+                    .collect();
+            }
+            return Vec::new();
+        }
+        match self.browser.cwd.as_str() {
+            HOME_URI | LIKED_ALBUMS_URI => Vec::new(),
+            LIKED_SONGS_URI => self
+                .likes
+                .songs
+                .iter()
+                .map(|song| song.path.clone())
+                .collect(),
+            PLAYLIST_URI => self
+                .playlist_view
+                .as_ref()
+                .map(|view| {
+                    view.tracks
+                        .iter()
+                        .map(|track| track.path.clone())
+                        .collect()
+                })
+                .unwrap_or_default(),
+            _ => self
+                .browser
+                .entries
+                .iter()
+                .filter(|entry| !entry.is_dir && playlist::is_audio(&entry.path))
+                .map(|entry| entry.path.clone())
+                .collect(),
         }
     }
 
-    fn save_playlist(&mut self, name: &str) {
-        if self.queue.is_empty() {
-            self.set_error("queue is empty");
+    fn save_current_playlist(&mut self) {
+        let paths = self.visible_track_paths();
+        if paths.is_empty() {
+            self.set_error("no tracks in this view to save");
             return;
         }
-        let paths: Vec<String> = self.queue.iter().map(|track| track.path.clone()).collect();
+        if self.browser.cwd == PLAYLIST_URI {
+            if let Some(name) = self.loaded_playlist.clone() {
+                self.save_playlist(&name);
+                return;
+            }
+        }
+        self.popup = Some(Popup::SaveAs {
+            input: String::new(),
+        });
+    }
+
+    fn save_playlist(&mut self, name: &str) {
+        let paths = self.visible_track_paths();
+        if paths.is_empty() {
+            self.set_error("no tracks in this view to save");
+            return;
+        }
         let text = playlist::render(&paths);
         match self.transport.write_playlist(name, &text) {
             Ok(()) => {
@@ -2367,6 +2639,205 @@ impl App {
                 self.set_status(format!("saved playlist {name} ({} tracks)", paths.len()));
             }
             Err(err) => self.set_error(format!("{err:#}")),
+        }
+    }
+
+    fn request_durations(&mut self, paths: Vec<String>) {
+        let mut needed = Vec::new();
+        for path in paths {
+            if path.is_empty() || self.probing.contains(&path) {
+                continue;
+            }
+            if self.durations.contains_key(&self.duration_key(&path)) {
+                continue;
+            }
+            self.probing.insert(path.clone());
+            needed.push(path);
+        }
+        if needed.is_empty() {
+            return;
+        }
+        let tx = self.duration_tx.clone();
+        let transport = self.transport.clone();
+        thread::spawn(move || {
+            let result = transport.probe_durations(&needed).unwrap_or_default();
+            let payload = needed
+                .into_iter()
+                .map(|path| {
+                    let duration = result.get(&path).copied();
+                    (path, duration)
+                })
+                .collect();
+            let _ = tx.send(payload);
+        });
+    }
+
+    fn selected_like_target(&self) -> Option<LikeTarget> {
+        if let Some(filter) = &self.filter {
+            return match &filter.level {
+                FilterLevel::Artists => None,
+                FilterLevel::Tracks { artist, album, .. } => {
+                    let track = filter.songs.get(filter.selected)?;
+                    Some(LikeTarget::Song(LikedSong {
+                        path: track.path.clone(),
+                        title: track.title.clone(),
+                        artist: artist.clone(),
+                        album: album.clone().unwrap_or_default(),
+                    }))
+                }
+                FilterLevel::Albums { .. } => {
+                    let row = filter.rows.get(filter.selected)?;
+                    Some(LikeTarget::Album(LikedAlbum {
+                        path: row.path.clone()?,
+                        name: row.album.clone().unwrap_or_else(|| row.label.clone()),
+                        artist: row.artist.clone(),
+                    }))
+                }
+            };
+        }
+        if self.browser.cwd == HOME_URI {
+            return None;
+        }
+        let entry = self.browser.entries.get(self.browser.selected)?;
+        let song = if self.browser.cwd == LIKED_SONGS_URI
+            || self.browser.cwd == PLAYLIST_URI
+            || !entry.is_dir
+        {
+            true
+        } else {
+            false
+        };
+        if song {
+            let (artist, album) = if let Some(index) = &self.library_index {
+                index
+                    .tracks
+                    .iter()
+                    .find(|track| track.path == entry.path)
+                    .map(|track| (track.artist.clone(), track.album.clone()))
+                    .unwrap_or_else(|| {
+                        library::derive_artist_album(&self.browser.root, &entry.path)
+                    })
+            } else {
+                library::derive_artist_album(&self.browser.root, &entry.path)
+            };
+            Some(LikeTarget::Song(LikedSong {
+                path: entry.path.clone(),
+                title: playlist::title_for(&entry.path),
+                artist,
+                album,
+            }))
+        } else {
+            let name = display_title(&entry.name);
+            let artist = if let Some(index) = &self.library_index {
+                index
+                    .tracks
+                    .iter()
+                    .find(|track| {
+                        track.path.starts_with(&format!("{}/", entry.path.trim_end_matches('/')))
+                    })
+                    .map(|track| track.artist.clone())
+                    .unwrap_or_default()
+            } else {
+                std::path::Path::new(&entry.path)
+                    .parent()
+                    .map(|parent| {
+                        if parent.to_string_lossy() == self.browser.root {
+                            String::new()
+                        } else {
+                            parent
+                                .file_name()
+                                .map(|name| display_title(&name.to_string_lossy()))
+                                .unwrap_or_default()
+                        }
+                    })
+                    .unwrap_or_default()
+            };
+            Some(LikeTarget::Album(LikedAlbum {
+                path: entry.path.clone(),
+                name,
+                artist,
+            }))
+        }
+    }
+
+    fn like_selected(&mut self) {
+        let target = match self.selected_like_target() {
+            Some(target) => target,
+            None => {
+                self.set_status("select a track or album to like");
+                return;
+            }
+        };
+        match target {
+            LikeTarget::Song(song) => {
+                let title = song.title.clone();
+                if self.likes.add_song(song) {
+                    self.persist_likes();
+                    self.set_status(format!("liked {title}"));
+                } else {
+                    self.set_status(format!("already liked: {title}"));
+                }
+            }
+            LikeTarget::Album(album) => {
+                let name = album.name.clone();
+                if self.likes.add_album(album) {
+                    self.persist_likes();
+                    self.set_status(format!("liked album {name}"));
+                } else {
+                    self.set_status(format!("already liked: {name}"));
+                }
+            }
+        }
+        self.refresh_likes_view();
+    }
+
+    fn unlike_selected(&mut self) {
+        let target = match self.selected_like_target() {
+            Some(target) => target,
+            None => {
+                self.set_status("select a liked track or album to remove");
+                return;
+            }
+        };
+        match target {
+            LikeTarget::Song(song) => {
+                if self.likes.remove_song(&song.path) {
+                    self.persist_likes();
+                    self.set_status(format!("removed {} from liked songs", song.title));
+                } else {
+                    self.set_status("not in liked songs");
+                }
+            }
+            LikeTarget::Album(album) => {
+                if self.likes.remove_album(&album.path) {
+                    self.persist_likes();
+                    self.set_status(format!("removed {} from liked albums", album.name));
+                } else {
+                    self.set_status("not in liked albums");
+                }
+            }
+        }
+        self.refresh_likes_view();
+    }
+
+    fn persist_likes(&mut self) {
+        let result = self
+            .likes
+            .to_toml()
+            .and_then(|text| self.transport.write_likes(&text));
+        if let Err(err) = result {
+            self.set_error(format!("could not save likes: {err:#}"));
+        }
+    }
+
+    fn refresh_likes_view(&mut self) {
+        if self.browser.cwd == HOME_URI
+            || self.browser.cwd == LIKED_SONGS_URI
+            || self.browser.cwd == LIKED_ALBUMS_URI
+        {
+            let selected = self.browser.selected;
+            self.pending_select = Some(selected);
+            self.load_virtual_list();
         }
     }
 
@@ -2419,16 +2890,10 @@ impl App {
 
         self.page_step = layout[1].height.saturating_sub(2).max(1) as isize;
         self.draw_header(frame, layout[0]);
-        let body = Layout::default()
-            .direction(Direction::Horizontal)
-            .constraints(vec![Constraint::Percentage(46), Constraint::Percentage(54)])
-            .split(layout[1]);
         if self.filter.is_some() {
-            self.draw_filter_tree(frame, body[0]);
-            self.draw_filter_songs(frame, body[1]);
+            self.draw_filter(frame, layout[1]);
         } else {
-            self.draw_browser(frame, body[0]);
-            self.draw_queue(frame, body[1]);
+            self.draw_browser(frame, layout[1]);
         }
         self.draw_spectrum(frame, layout[2]);
         self.draw_progress(frame, layout[3]);
@@ -2501,13 +2966,21 @@ impl App {
     }
 
     fn draw_browser(&self, frame: &mut Frame, area: Rect) {
-        let focused = self.focus == Focus::Browser;
-        let border = if focused {
-            self.theme.accent
-        } else {
-            self.theme.border
-        };
-        let title = if self.browser.has_root() {
+        let title = if self.browser.cwd == HOME_URI {
+            " Home ".to_string()
+        } else if self.browser.cwd == LIKED_SONGS_URI {
+            format!(" Liked songs ({}) ", self.likes.songs.len())
+        } else if self.browser.cwd == LIKED_ALBUMS_URI {
+            format!(" Liked albums ({}) ", self.likes.albums.len())
+        } else if self.browser.cwd == PLAYLIST_URI {
+            format!(
+                " Playlist · {} ",
+                self.playlist_view
+                    .as_ref()
+                    .map(|view| view.name.clone())
+                    .unwrap_or_default()
+            )
+        } else if self.browser.has_root() {
             let relative = self
                 .browser
                 .cwd
@@ -2533,20 +3006,21 @@ impl App {
         };
         let block = Block::default()
             .borders(ratatui::widgets::Borders::ALL)
-            .border_style(Style::default().fg(border))
-            .title(Span::styled(
-                title,
-                Style::default().fg(if focused {
-                    self.theme.accent
-                } else {
-                    self.theme.dim
-                }),
-            ))
+            .border_style(Style::default().fg(self.theme.accent))
+            .title(Span::styled(title, Style::default().fg(self.theme.accent)))
             .style(Style::default().bg(self.theme.bg));
 
         if self.browser.entries.is_empty() {
-            let message = if !self.browser.has_root() {
-                "no resources yet — press R"
+            let message = if self.browser.cwd == HOME_URI {
+                "no libraries yet — add a resource from the menu"
+            } else if self.browser.cwd == LIKED_SONGS_URI {
+                "no liked songs — press Shift+L on a track"
+            } else if self.browser.cwd == LIKED_ALBUMS_URI {
+                "no liked albums — press Shift+L on an album"
+            } else if self.browser.cwd == PLAYLIST_URI {
+                "this playlist is empty"
+            } else if !self.browser.has_root() {
+                "no resources yet — press m → Resources"
             } else if self.browser.loading {
                 "loading…"
             } else {
@@ -2566,20 +3040,42 @@ impl App {
             .entries
             .iter()
             .map(|entry| {
+                let liked = entry.name != ".."
+                    && if entry.is_dir {
+                        self.likes.is_album_liked(&entry.path)
+                    } else {
+                        self.likes.is_song_liked(&entry.path)
+                    };
+                let heart = if liked { "♥ " } else { "  " };
                 if entry.is_dir {
+                    let name = if is_virtual(&entry.path)
+                        || self.browser.cwd == LIKED_ALBUMS_URI
+                    {
+                        display_title(&entry.name)
+                    } else {
+                        format!("{}/", display_title(&entry.name))
+                    };
                     ListItem::new(Line::from(vec![
+                        Span::styled(heart, Style::default().fg(self.theme.error)),
                         Span::styled("▸ ", Style::default().fg(self.theme.dim)),
-                        Span::styled(
-                            format!("{}/", display_title(&entry.name)),
-                            Style::default().fg(self.theme.accent),
-                        ),
+                        Span::styled(name, Style::default().fg(self.theme.accent)),
                     ]))
                 } else {
+                    let duration = self
+                        .durations
+                        .get(&self.duration_key(&entry.path))
+                        .map(|seconds| format_time(*seconds))
+                        .unwrap_or_else(|| "--:--".into());
                     ListItem::new(Line::from(vec![
+                        Span::styled(heart, Style::default().fg(self.theme.error)),
                         Span::styled("♪ ", Style::default().fg(self.theme.dim)),
                         Span::styled(
                             display_title(&entry.name),
                             Style::default().fg(self.theme.fg),
+                        ),
+                        Span::styled(
+                            format!("  {duration}"),
+                            Style::default().fg(self.theme.dim),
                         ),
                     ]))
                 }
@@ -2606,120 +3102,97 @@ impl App {
         frame.render_stateful_widget(list, area, &mut state);
     }
 
-    fn draw_queue(&self, frame: &mut Frame, area: Rect) {
-        let focused = self.focus == Focus::Queue;
-        let border = if focused {
-            self.theme.accent
-        } else {
-            self.theme.border
-        };
-        let title = match &self.loaded_playlist {
-            Some(name) => format!(" queue · {name} ({}) ", self.queue.len()),
-            None => format!(" queue ({}) ", self.queue.len()),
-        };
-        let block = Block::default()
-            .borders(ratatui::widgets::Borders::ALL)
-            .border_style(Style::default().fg(border))
-            .title(Span::styled(
-                title,
-                Style::default().fg(if focused {
-                    self.theme.accent
-                } else {
-                    self.theme.dim
-                }),
-            ))
-            .style(Style::default().bg(self.theme.bg));
-
-        if self.queue.is_empty() {
-            frame.render_widget(
-                Paragraph::new("queue is empty — press Enter on a file to play it")
-                    .block(block)
-                    .style(Style::default().fg(self.theme.dim).bg(self.theme.bg)),
-                area,
-            );
-            return;
-        }
-
-        let items: Vec<ListItem> = self
-            .queue
-            .iter()
-            .enumerate()
-            .map(|(index, track)| {
-                let playing = self.current == Some(index);
-                let duration = self
-                    .durations
-                    .get(&self.duration_key(&track.path))
-                    .map(|seconds| format_time(*seconds))
-                    .unwrap_or_else(|| "--:--".into());
-                ListItem::new(Line::from(vec![
-                    Span::styled(
-                        format!("{:>3} ", index + 1),
-                        Style::default().fg(self.theme.dim),
-                    ),
-                    Span::styled(
-                        if playing { "▶ " } else { "  " },
-                        Style::default().fg(self.theme.accent),
-                    ),
-                    Span::styled(
-                        track.title.clone(),
-                        Style::default().fg(if playing {
-                            self.theme.accent
-                        } else {
-                            self.theme.fg
-                        }),
-                    ),
-                    Span::styled(
-                        format!("  {duration}"),
-                        Style::default().fg(self.theme.dim),
-                    ),
-                ]))
-            })
-            .collect();
-
-        let list = List::new(items)
-            .block(block)
-            .highlight_style(
-                Style::default()
-                    .bg(self.theme.selection)
-                    .fg(self.theme.fg)
-                    .add_modifier(Modifier::BOLD),
-            )
-            .highlight_symbol(" ");
-        let visible = area.height.saturating_sub(2) as usize;
-        let mut state = ListState::default();
-        state.select(Some(self.queue_selected));
-        *state.offset_mut() = centered_offset(
-            self.queue_selected,
-            self.queue.len(),
-            visible,
-        );
-        frame.render_stateful_widget(list, area, &mut state);
-    }
-
-    fn draw_filter_tree(&self, frame: &mut Frame, area: Rect) {
+    fn draw_filter(&self, frame: &mut Frame, area: Rect) {
         let filter = match &self.filter {
             Some(filter) => filter,
             None => return,
         };
-        let focused = filter.focus == FilterFocus::Tree;
-        let border = if focused {
-            self.theme.accent
-        } else {
-            self.theme.border
-        };
-        let title = format!(" filter · {} ({}) ", filter.mode.label(), filter.rows.len());
+        let title = format!(
+            "{}{} ",
+            self.filter_title(),
+            if self.index_loading { "…" } else { "" }
+        );
         let block = Block::default()
             .borders(ratatui::widgets::Borders::ALL)
-            .border_style(Style::default().fg(border))
-            .title(Span::styled(
-                title,
-                Style::default().fg(if focused {
-                    self.theme.accent
-                } else {
-                    self.theme.dim
-                }),
-            ))
+            .border_style(Style::default().fg(self.theme.accent))
+            .title(Span::styled(title, Style::default().fg(self.theme.accent)))
             .style(Style::default().bg(self.theme.bg));
+
+        if matches!(filter.level, FilterLevel::Tracks { .. }) {
+            if filter.songs.is_empty() {
+                let message = if self.index_loading {
+                    "indexing library…"
+                } else {
+                    "no tracks in this album"
+                };
+                frame.render_widget(
+                    Paragraph::new(message)
+                        .block(block)
+                        .style(Style::default().fg(self.theme.dim).bg(self.theme.bg)),
+                    area,
+                );
+                return;
+            }
+            let items: Vec<ListItem> = filter
+                .songs
+                .iter()
+                .enumerate()
+                .map(|(index, track)| {
+                    let playing = self
+                        .current_track()
+                        .map(|current| current.path == track.path)
+                        .unwrap_or(false);
+                    let liked = self.likes.is_song_liked(&track.path);
+                    let duration = self
+                        .durations
+                        .get(&self.duration_key(&track.path))
+                        .map(|seconds| format_time(*seconds))
+                        .unwrap_or_else(|| "--:--".into());
+                    ListItem::new(Line::from(vec![
+                        Span::styled(
+                            if liked { "♥ " } else { "  " },
+                            Style::default().fg(self.theme.error),
+                        ),
+                        Span::styled(
+                            format!("{:>3} ", index + 1),
+                            Style::default().fg(self.theme.dim),
+                        ),
+                        Span::styled(
+                            if playing { "▶ " } else { "  " },
+                            Style::default().fg(self.theme.accent),
+                        ),
+                        Span::styled(
+                            track.title.clone(),
+                            Style::default().fg(if playing {
+                                self.theme.accent
+                            } else {
+                                self.theme.fg
+                            }),
+                        ),
+                        Span::styled(
+                            format!("  {duration}"),
+                            Style::default().fg(self.theme.dim),
+                        ),
+                    ]))
+                })
+                .collect();
+            let list = List::new(items)
+                .block(block)
+                .highlight_style(
+                    Style::default()
+                        .bg(self.theme.selection)
+                        .fg(self.theme.fg)
+                        .add_modifier(Modifier::BOLD),
+                )
+                .highlight_symbol(" ");
+            let visible = area.height.saturating_sub(2) as usize;
+            let mut state = ListState::default();
+            state.select(Some(filter.selected.min(filter.songs.len() - 1)));
+            *state.offset_mut() =
+                centered_offset(filter.selected, filter.songs.len(), visible);
+            frame.render_stateful_widget(list, area, &mut state);
+            return;
+        }
 
         if filter.rows.is_empty() {
             let message = if self.index_loading {
@@ -2727,7 +3200,7 @@ impl App {
             } else if self.library_index.is_none() {
                 "library not indexed"
             } else {
-                "no audio files found"
+                "no matching albums or artists"
             };
             frame.render_widget(
                 Paragraph::new(message)
@@ -2742,130 +3215,24 @@ impl App {
             .rows
             .iter()
             .map(|row| {
-                let padding = "  ".repeat(row.indent);
-                if row.album.is_none() {
-                    ListItem::new(Line::from(vec![
-                        Span::styled(padding, Style::default()),
-                        Span::styled("▸ ", Style::default().fg(self.theme.accent)),
-                        Span::styled(
-                            display_title(&row.label),
-                            Style::default()
-                                .fg(self.theme.fg)
-                                .add_modifier(Modifier::BOLD),
-                        ),
-                    ]))
-                } else {
-                    ListItem::new(Line::from(vec![
-                        Span::styled(padding, Style::default()),
-                        Span::styled("  ", Style::default()),
-                        Span::styled(
-                            display_title(&row.label),
-                            Style::default().fg(self.theme.fg),
-                        ),
-                    ]))
-                }
-            })
-            .collect();
-
-        let list = List::new(items)
-            .block(block)
-            .highlight_style(
-                Style::default()
-                    .bg(self.theme.selection)
-                    .fg(self.theme.fg)
-                    .add_modifier(Modifier::BOLD),
-            )
-            .highlight_symbol(" ");
-        let visible = area.height.saturating_sub(2) as usize;
-        let mut state = ListState::default();
-        state.select(Some(filter.selected));
-        *state.offset_mut() = centered_offset(
-            filter.selected,
-            filter.rows.len(),
-            visible,
-        );
-        frame.render_stateful_widget(list, area, &mut state);
-    }
-
-    fn draw_filter_songs(&self, frame: &mut Frame, area: Rect) {
-        let filter = match &self.filter {
-            Some(filter) => filter,
-            None => return,
-        };
-        let focused = filter.focus == FilterFocus::Songs;
-        let border = if focused {
-            self.theme.accent
-        } else {
-            self.theme.border
-        };
-        let group = if filter.group.is_empty() {
-            "—".to_string()
-        } else {
-            display_title(&filter.group)
-        };
-        let title = format!(" songs · {group} ({}) ", filter.songs.len());
-        let block = Block::default()
-            .borders(ratatui::widgets::Borders::ALL)
-            .border_style(Style::default().fg(border))
-            .title(Span::styled(
-                title,
-                Style::default().fg(if focused {
-                    self.theme.accent
-                } else {
-                    self.theme.dim
-                }),
-            ))
-            .style(Style::default().bg(self.theme.bg));
-
-        if filter.songs.is_empty() {
-            frame.render_widget(
-                Paragraph::new("select an artist or album on the left")
-                    .block(block)
-                    .style(Style::default().fg(self.theme.dim).bg(self.theme.bg)),
-                area,
-            );
-            return;
-        }
-
-        let items: Vec<ListItem> = filter
-            .songs
-            .iter()
-            .enumerate()
-            .map(|(index, track)| {
-                let playing = self
-                    .current_track()
-                    .map(|current| current.path == track.path)
+                let liked = row
+                    .path
+                    .as_ref()
+                    .map(|path| self.likes.is_album_liked(path))
                     .unwrap_or(false);
-                let duration = self
-                    .durations
-                    .get(&self.duration_key(&track.path))
-                    .map(|seconds| format_time(*seconds))
-                    .unwrap_or_else(|| "--:--".into());
                 ListItem::new(Line::from(vec![
                     Span::styled(
-                        format!("{:>3} ", index + 1),
-                        Style::default().fg(self.theme.dim),
+                        if liked { "♥ " } else { "  " },
+                        Style::default().fg(self.theme.error),
                     ),
+                    Span::styled("▸ ", Style::default().fg(self.theme.dim)),
                     Span::styled(
-                        if playing { "▶ " } else { "  " },
-                        Style::default().fg(self.theme.accent),
-                    ),
-                    Span::styled(
-                        track.title.clone(),
-                        Style::default().fg(if playing {
-                            self.theme.accent
-                        } else {
-                            self.theme.fg
-                        }),
-                    ),
-                    Span::styled(
-                        format!("  {duration}"),
-                        Style::default().fg(self.theme.dim),
+                        display_title(&row.label),
+                        Style::default().fg(self.theme.fg),
                     ),
                 ]))
             })
             .collect();
-
         let list = List::new(items)
             .block(block)
             .highlight_style(
@@ -2876,10 +3243,9 @@ impl App {
             )
             .highlight_symbol(" ");
         let visible = area.height.saturating_sub(2) as usize;
-        let selected = filter.song_selected.min(filter.songs.len() - 1);
         let mut state = ListState::default();
-        state.select(Some(selected));
-        *state.offset_mut() = centered_offset(selected, filter.songs.len(), visible);
+        state.select(Some(filter.selected.min(filter.rows.len() - 1)));
+        *state.offset_mut() = centered_offset(filter.selected, filter.rows.len(), visible);
         frame.render_stateful_widget(list, area, &mut state);
     }
 
@@ -3019,27 +3385,10 @@ impl App {
             );
             return;
         }
-        let hints = if let Some(filter) = &self.filter {
-            let where_ = match filter.focus {
-                FilterFocus::Tree => "filter",
-                FilterFocus::Songs => "songs",
-            };
-            format!(
-                " {where_} · ←/→ panes · [ ] seek · j/k/pgup/pgdn move · enter {} · a add · f order · esc back · q quit",
-                if filter.focus == FilterFocus::Tree {
-                    "songs"
-                } else {
-                    "play"
-                }
-            )
+        let hints = if self.filter.is_some() {
+            " filter · backspace back · j/k/pgup/pgdn move · enter open/play · f order · esc close · q quit".to_string()
         } else {
-            let focus = match self.focus {
-                Focus::Browser => "browser",
-                Focus::Queue => "queue",
-            };
-            format!(
-                " {focus} · ←/→ panes · [ ] seek · j/k/pgup/pgdn move · space pause · a add · f filter · m menu · q quit"
-            )
+            " ←/→ history · j/k/pgup/pgdn move · enter open/play · space pause · Shift+L like · f filter · m menu · q quit".to_string()
         };
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
@@ -3374,23 +3723,21 @@ impl App {
                     Line::from(""),
                     Line::from("j / k, ↑ / ↓     move"),
                     Line::from("pgup / pgdn      move one page"),
-                    Line::from("enter / l        open dir or play file"),
-                    Line::from("backspace / h    parent directory"),
-                    Line::from("tab              switch browser / queue"),
+                    Line::from("enter / l        open folder or play track"),
+                    Line::from("backspace / h    previous view"),
+                    Line::from("← / →            back / forward"),
+                    Line::from("esc              leave filter or clear status"),
                     Line::from("space            pause / resume"),
-                    Line::from("← / →            switch pane (browser/queue, tree/songs)"),
                     Line::from("[ / ]            seek -5 / +5 seconds"),
                     Line::from("n / p            next / previous track"),
                     Line::from("+ / -            volume"),
-                    Line::from("a                add selected file to queue"),
-                    Line::from("d                remove selected queue item"),
-                    Line::from("c                clear queue"),
+                    Line::from("Shift+L          like track / album"),
+                    Line::from("Shift+R          unlike track / album"),
                     Line::from("f                filter the library (artist/album/last added)"),
                     Line::from("P                playlists"),
                     Line::from("m                menu (remote play, resources, playlists)"),
-                    Line::from("R                library resources (named, sandboxed roots)"),
-                    Line::from("s / S            save queue / save as"),
-                    Line::from("r                refresh listing"),
+                    Line::from("s / S            save current list / save as"),
+                    Line::from("r                refresh listing / reindex filter"),
                     Line::from("v                toggle spectrum"),
                     Line::from("q                quit"),
                     Line::from(""),
@@ -3475,6 +3822,13 @@ fn short_path(path: &str, max: usize) -> String {
         .skip(count.saturating_sub(max.saturating_sub(1)))
         .collect();
     format!("…{tail}")
+}
+
+fn level_artist(level: &FilterLevel) -> String {
+    match level {
+        FilterLevel::Albums { artist } => artist.clone(),
+        _ => String::new(),
+    }
 }
 
 fn display_title(value: &str) -> String {

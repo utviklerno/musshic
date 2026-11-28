@@ -8,6 +8,7 @@
 
 use anyhow::{bail, Context, Result};
 use base64::Engine;
+use std::collections::HashMap;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -17,7 +18,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::config::{self, HostConfig};
 
 const AGENT: &str = include_str!("agent.sh");
-const AGENT_VERSION: &str = "4";
+const AGENT_VERSION: &str = "5";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PathKind {
@@ -295,6 +296,42 @@ impl Transport {
         }
     }
 
+    pub fn read_likes(&self) -> Result<Option<String>> {
+        match &self.kind {
+            Kind::Local { home } => {
+                let path = home.join(".musshic/liked.toml");
+                match fs::read_to_string(&path) {
+                    Ok(text) => Ok(Some(text)),
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                    Err(err) => Err(err).with_context(|| format!("reading {}", path.display())),
+                }
+            }
+            Kind::Ssh { .. } => {
+                let out = self.agent(&["liked-read"], None)?;
+                if out.status.code() == Some(4) {
+                    return Ok(None);
+                }
+                let out = check(out, "reading liked songs")?;
+                Ok(Some(String::from_utf8_lossy(&out.stdout).to_string()))
+            }
+        }
+    }
+
+    pub fn write_likes(&self, text: &str) -> Result<()> {
+        match &self.kind {
+            Kind::Local { home } => {
+                let root = home.join(".musshic");
+                fs::create_dir_all(&root)?;
+                set_mode(&root, 0o700)?;
+                atomic_write(&root.join("liked.toml"), text.as_bytes(), 0o600)
+            }
+            Kind::Ssh { .. } => {
+                let out = self.agent(&["liked-write"], Some(text.as_bytes()))?;
+                check(out, "writing liked songs").map(|_| ())
+            }
+        }
+    }
+
     pub fn list_playlists(&self) -> Result<Vec<String>> {        match &self.kind {
             Kind::Local { home } => {
                 let dir = home.join(".musshic/playlists");
@@ -406,6 +443,70 @@ impl Transport {
         value
             .parse::<f64>()
             .with_context(|| format!("ffprobe returned no duration ({value:?})"))
+    }
+
+    /// Probe many durations at once. Remote hosts get one SSH call per chunk
+    /// (and one ffprobe per file), instead of one round trip per track.
+    pub fn probe_durations(&self, paths: &[String]) -> Result<HashMap<String, f64>> {
+        let mut durations = HashMap::new();
+        match &self.kind {
+            Kind::Local { .. } => {
+                let workers = 4.min(paths.len().max(1));
+                let chunk_size = paths.len().div_ceil(workers).max(1);
+                let transport = self.clone();
+                let results = std::sync::Mutex::new(HashMap::new());
+                std::thread::scope(|scope| {
+                    for chunk in paths.chunks(chunk_size) {
+                        let transport = &transport;
+                        let results = &results;
+                        scope.spawn(move || {
+                            for path in chunk {
+                                if let Ok(seconds) = transport.probe_duration(path) {
+                                    if seconds > 0.0 {
+                                        if let Ok(mut map) = results.lock() {
+                                            map.insert(path.clone(), seconds);
+                                        }
+                                    }
+                                }
+                            }
+                        });
+                    }
+                });
+                durations.extend(results.into_inner().unwrap_or_default());
+            }
+            Kind::Ssh { target, .. } => {
+                for chunk in paths.chunks(40) {
+                    let mut script = String::new();
+                    for path in chunk {
+                        let encoded = base64::engine::general_purpose::STANDARD
+                            .encode(path.as_bytes());
+                        script.push_str(&format!(
+                            "printf '%s\t' {}; ffprobe -v error -show_entries format=duration -of default=nw=1:nk=1 {} 2>/dev/null || printf '0'; printf '\n'
+",
+                            shell_quote(&encoded),
+                            shell_quote(path)
+                        ));
+                    }
+                    let out = remote_run(target, &script, None)?;
+                    let out = check(out, "probing durations")?;
+                    for line in String::from_utf8_lossy(&out.stdout).lines() {
+                        let mut parts = line.splitn(2, '\t');
+                        let encoded = parts.next().unwrap_or("");
+                        let value = parts.next().unwrap_or("").trim();
+                        let path = decode_b64(encoded).unwrap_or_default();
+                        if path.is_empty() {
+                            continue;
+                        }
+                        if let Ok(seconds) = value.parse::<f64>() {
+                            if seconds > 0.0 {
+                                durations.insert(path, seconds);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Ok(durations)
     }
 
     /// Build the ffmpeg invocation that streams 48 kHz stereo s16le PCM.

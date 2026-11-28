@@ -1,5 +1,6 @@
 pub mod config;
 pub mod library;
+pub mod likes;
 pub mod mpris;
 pub mod player;
 pub mod playlist;

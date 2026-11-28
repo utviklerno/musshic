@@ -116,6 +116,23 @@ pub fn derive_artist_album(root: &str, path: &str) -> (String, String) {
     (artist, album)
 }
 
+/// Directory that represents the album for a track (skips disc folders).
+pub fn album_dir(track_path: &str) -> String {
+    let mut directory = std::path::Path::new(track_path).parent();
+    if let Some(parent) = directory {
+        if parent
+            .file_name()
+            .map(|name| is_disc_dir(&name.to_string_lossy()))
+            .unwrap_or(false)
+        {
+            directory = parent.parent();
+        }
+    }
+    directory
+        .map(|path| path.to_string_lossy().to_string())
+        .unwrap_or_else(|| track_path.to_string())
+}
+
 fn cache_file(label: &str, root: &str) -> Option<PathBuf> {
     let dir = config::cache_dir().ok()?;
     let mut hasher = DefaultHasher::new();

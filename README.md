@@ -2,51 +2,53 @@
 
 An SSH-native music player for the terminal.
 
-Browse a music folder on a remote host, stream it to your local speakers, or
-play it on the **server's** speakers. Playlists, preferences and resources live
+Browse a library on a remote host and stream it to your local speakers, or play
+it on the server’s speakers. Likes, playlists, resources and preferences live
 on the server, so every workstation that logs in as the same SSH user sees the
-same library and the same setup. The audio library itself is never written to.
+same setup. The audio library itself is never written to.
 
 ```
  musshic  worker remote │ ▶ Midnight City   vol 65%
-┌ Music / electronic ─────────────┐┌ queue · friday-night (12) ───────────────┐
-│ ▸ ../                           ││   1 ▶ Midnight City              3:42    │
-│ ▸ M83/                          ││   2   Outro                      4:07    │
-│ ▸ Tycho/                        ││   3   Awake                      4:19    │
-│                                 ││                                          │
-└─────────────────────────────────┘└──────────────────────────────────────────┘
+┌ Home ───────────────────────────────────────────────────────────────────────┐
+│ ▸ Music                                                                     │
+│ ▸ Audiobooks                                                                │
+│ ▸ Liked songs (12)                                                          │
+│ ▸ Liked albums (3)                                                          │
+└─────────────────────────────────────────────────────────────────────────────┘
 ┌ spectrum ───────────────────────────────────────────────────────────────────┐
 │                          ▁▂▄█▆▃▂▁     ▁▃▅█▇▄▂                                │
 │                      ▂▄▆███████▅▃▁ ▃▅██████▆▄▂                              │
 └─────────────────────────────────────────────────────────────────────────────┘
 ██████████████████████░░░░░░░░░░░░░░░░  1:24 / 4:07
- browser · space pause · ←/→ seek · n/p track · a add · m menu · ? help · q quit
+ ←/→ history · j/k/pgup/pgdn move · enter open/play · Shift+L like · m menu
 ```
 
 ## Features
 
 - **SSH transport** — no server package installation. A small POSIX agent is
   written to `~/.musshic/agent.sh` on first connect.
-- **Local or remote playback** — stream PCM from the server to your workstation,
-  or let a helper play through the server's sound card. Switch at runtime from
-  the menu (`m`) or start with `--remote`.
-- **Named, sandboxed resources** — the player starts with an empty browser.
-  Only folders explicitly added as resources can be browsed; `..` stops at the
-  resource root and symlinks that escape it are refused.
-- **Server-side playlists and config** — M3U playlists and preferences in
-  `~/.musshic` on the SSH host. Same login from any machine = same playlists.
-- **Spectrum analyser** — 4096-point FFT over the audio being played, 1/8-cell
-  Unicode bars (`▁▂▃▄▅▆▇█`), log-spaced 30 Hz–18 kHz, smoothing and peak hold.
-  In remote mode the levels are computed by the server helper and sent back.
-- **Library filter** — group by last added, album title, or artist. Artist
-  rows expand into albums beneath them; the songs for the selected artist or
-  album appear on the right.
+- **Single-list navigation** — one full-width list with a back/forward history.
+  Folder views mix child folders and loose tracks.
+- **Home** — libraries, Liked songs and Liked albums in one place.
+- **Local or remote playback** — stream PCM to this workstation, or let a
+  helper play through the server’s sound card. `--remote` or the `m` menu.
+- **Likes** — `Shift+L` / `Shift+R` on tracks and albums, stored on the server.
+- **Named, sandboxed resources** — the player starts with an empty library.
+  Only folders added as resources can be browsed; `..` stops at the resource
+  root and symlinks that escape it are refused.
+- **Server-side playlists and config** — M3U playlists, likes and preferences in
+  `~/.musshic` on the SSH host.
+- **Batched durations** — track lengths are probed in one background batch per
+  view (one SSH call remotely), cached locally.
+- **Filter view** — drill down by artist → albums → tracks, or browse albums by
+  title or last added.
+- **Spectrum analyser** — 4096-point FFT, 1/8-cell Unicode bars
+  (`▁▂▃▄▅▆▇█`), log-spaced 30 Hz–18 kHz, smoothing and peak hold.
+- **MPRIS** — media keys, Omarchy’s media OSD/bar, and MPRIS controllers drive
+  the player. `--no-mpris` disables it.
 - **Omarchy theme aware** — `theme = "omarchy"` follows the active theme on each
   workstation, including light themes.
 - **Tab completion** for resource paths, including remote folders.
-- **Centered scrolling** — the selected row stays in the middle of the list
-  whenever the list has enough rows above and below it.
-- **Plain M3U** playlists that `mpv`/VLC can also play on the server.
 
 ## Requirements
 
@@ -60,17 +62,14 @@ On the workstation:
 On a remote host used for **local streaming**:
 
 - `ffmpeg` and `ffprobe`
-- a shell (any POSIX `sh`)
+- any POSIX `sh`
 
 On a remote host used for **remote playback**:
 
 - `ffmpeg`, `libasound`
 - PipeWire, PulseAudio, or a readable ALSA device (`/dev/snd`)
-- a connected output (USB DAC, onboard analog, or HDMI with a sink attached)
-- the helper binary must be compatible with the server's architecture and libc
-
-The server never needs root or a package install for the agent. Remote playback
-needs audio permissions that already exist for the SSH user.
+- a connected output (USB DAC, analog, or HDMI with a sink attached)
+- a helper binary compatible with the server’s architecture and libc
 
 ## Build and install
 
@@ -81,7 +80,7 @@ install -Dm755 target/release/musshic        ~/.local/bin/musshic
 install -Dm755 target/release/musshic-remote ~/.local/bin/musshic-remote
 ```
 
-Both binaries must live in the same directory: `musshic` uploads the sibling
+Both binaries must live in the same directory: `musshic` uploads its sibling
 `musshic-remote` when remote play is first used.
 
 Check the environment:
@@ -93,7 +92,7 @@ musshic selftest /path/to/track.flac     # probe + decode + spectrum
 
 ## CLI
 
-Running with no arguments shows the help list.
+Running with no arguments prints the help list.
 
 ```bash
 musshic                          # help
@@ -102,12 +101,12 @@ musshic play                     # player, default host
 musshic docker                   # host shorthand: player on docker
 musshic docker --remote          # play on docker's speakers
 musshic --remote docker          # same, flags can come first
-musshic play docker --remote     # explicit form
+musshic play --no-mpris          # disable media-key integration
 musshic --host docker            # same as `musshic docker`
 ```
 
-Flags are honoured anywhere on the line. A positional host and `--host` are
-both accepted, but conflicting values are an error:
+Flags are honoured anywhere. A positional host and `--host` are both accepted,
+but conflicting values are an error:
 
 ```
 musshic: conflicting hosts: positional "docker" vs --host "worker"
@@ -133,7 +132,7 @@ musshic --host docker config set theme catppuccin
 | `library list` | list resources |
 | `library add NAME PATH` | add a named resource (becomes the default) |
 | `library remove NAME` | remove a resource |
-| `library default NAME` | choose the startup resource |
+| `library default NAME` | choose a default resource |
 | `playlist list\|show\|add\|rm` | server-side M3U playlists |
 | `config show\|path\|set` | server preferences |
 | `selftest [FILE]` | check tools, audio, theme, decoding |
@@ -143,13 +142,14 @@ musshic --host docker config set theme catppuccin
 | Option | Meaning |
 | --- | --- |
 | `--host NAME`, `-H NAME` | host profile or raw SSH target |
-| `--remote` | play on the server's speakers |
+| `--remote` | play on the server’s speakers |
+| `--no-mpris` | disable MPRIS media-key integration |
 | `-h`, `--help` | help list |
 | `-V`, `--version` | version |
 
 ## Hosts
 
-Host profiles live locally in `~/.config/musshic/config.toml`:
+Local host profiles live in `~/.config/musshic/config.toml`:
 
 ```toml
 default_host = "worker"
@@ -170,46 +170,82 @@ Any name not listed is treated as a raw SSH target, so
 `musshic alice@musicbox` works immediately. The default host opens when you run
 `musshic play` without `--host`.
 
-## Resources: start empty, stay sandboxed
+## Navigation
 
-A fresh install has **no resources**. The browser is empty and only the
-resource manager is usable until you add a named folder.
+The player opens at **Home**:
 
-Add one from the CLI:
-
-```bash
-musshic library add Music /mnt/slowstore3tb/Torrents/Music
+```
+Home
+├── <Library name>            ← each configured resource
+├── Liked songs (N)
+└── Liked albums (N)
 ```
 
-Or in the player: `m` → **Resources**, or press `R` directly.
+- `Enter` on a library opens its root.
+- `←` / `Backspace` / `h` goes back; `→` goes forward. History restores the
+  exact row and scroll position.
+- A folder view lists child folders and loose tracks together; folders first.
+- `Enter` on a child folder drills in; `Enter` on a track plays it.
+- The playback order is the visible track list, in display order, starting at
+  the selected track. Navigating elsewhere does not rewrite it.
 
-- `n` — add a resource: type a name, `Tab`, type the path
-- `a` — add the folder you are currently browsing, name prefilled
-- `Tab` in the path field — complete the current folder; ambiguous prefixes
-  list their matches; `Shift+Tab` returns to the name field
-- `Enter` — open the selected resource
-- `D` — make it the default for future launches
-- `x` — remove it
-- `Esc` — close
+There is no separate queue view. The list you play from is the queue.
 
-Adding a resource opens it immediately and makes it the default. Browsing is
-confined to the selected resource: there is no `..` at its root, paths are
-canonicalised before entering, and symlinks pointing outside are rejected.
+## Liked songs and albums
 
-Resources are stored in `~/.musshic/config.toml` as `[[library.resources]]`
-entries with a `name` and `path`; `library.default` names the startup resource.
+Likes are stored server-side in `~/.musshic/liked.toml` and shared between
+workstations.
 
-### Mounts and slow storage
+- `Shift+L` on a track → add to Liked songs
+- `Shift+R` on a track → remove from Liked songs
+- `Shift+L` on a folder/album → add to Liked albums
+- `Shift+R` on a folder/album → remove from Liked albums
+- `Shift+L/R` on a Home or liked-list row → no-op with a status message
 
-A non-interactive SSH session does not see desktop automounts. Mount the disk
-system-wide (`/etc/fstab` or a systemd mount unit) and verify:
+Liked entries show a ♥ marker. Liked songs play in liked order, newest first.
+Liked albums open the album folder, with Back returning to the liked list.
 
-```bash
-ssh docker ls /mnt/slowstore3tb/Torrents/Music
+`Resources` is now in the `m` menu rather than on a direct key, because
+`Shift+R` removes likes.
+
+## Filter
+
+Press `f` to open the ordering modal:
+
+- **Last added** — albums ordered by their newest track
+- **Album title** — albums A–Z
+- **Artist** — artists → their albums → tracks
+
+The filter is a drill-down single list:
+
+- `Enter` on an artist shows its albums; `Enter` on an album shows its tracks
+- `Enter` on a track plays the displayed track list
+- `Backspace` / `←` goes back one level; `Esc` leaves the filter
+- `Shift+L/R` works on album rows and track rows
+- `r` re-walks the library index
+
+Artist and album come from the folder layout:
+
+```
+Music/Artist/Album/Track.flac     → Artist / Album
+Music/Artist/Album/CD2/02.flac    → Artist / Album   (disc folder skipped)
+Music/Album/Track.flac            → Unknown Artist / Album
+Music/Track.flac                  → Unknown Artist / Unknown Album
 ```
 
-If that works, the resource path works. Large directories can take a moment to
-list on slow storage; playback only reads the current file.
+The index is cached in `$XDG_CACHE_HOME/musshic/` (usually `~/.cache/musshic/`).
+
+## Track durations
+
+When a folder, album, liked list, playlist or filter track list opens, musshic
+collects the paths without a cached duration and probes them in the background:
+
+- locally, with a small parallel `ffprobe` pool
+- remotely, with one SSH call running `ffprobe` on the server
+
+Results are cached by host + path in `$XDG_CACHE_HOME/musshic/durations.tsv`.
+Known durations appear immediately; unknown ones show `--:--` until the batch
+finishes. Stale batches are harmless.
 
 ## Playback modes
 
@@ -221,95 +257,88 @@ Audio is decoded on the server and streamed to this workstation:
 ssh host ffmpeg ... -f s16le  →  local cpal sink
 ```
 
-The spectrum is computed from exactly the samples you hear.
-
 ### Remote output
 
 Audio is decoded and played on the server; only state and spectrum levels are
 sent back over SSH:
 
-```
+```bash
 musshic --host docker --remote
 ```
 
-or press `m` → **Remote play**.
+or `m` → **Remote play**. On first use the client probes compatibility, uploads
+`musshic-remote` to `~/.musshic/bin/` (mode `0700`) if missing or outdated, and
+starts it. The helper exits when the SSH channel closes.
 
-On first use the client runs a cheap compatibility probe, then uploads
-`musshic-remote` to `~/.musshic/bin/` (mode `0700`) if it is missing or out of
-date. The helper exits when the SSH channel closes, so a dropped connection
-never leaves music running.
+Compatible setups: PipeWire/PulseAudio with a default sink, ALSA with an
+accessible device, or a container with `/dev/snd` passed through and the user
+in `audio`. The helper requests 48 kHz and falls back across output devices.
 
-Compatibility covers the common Linux setups:
+If audio is unavailable, the menu shows **“Not compatible for remote play”**
+with reasons. `--remote` prints the same verdict and continues with local
+playback.
 
-- PipeWire or PulseAudio with a normal default sink
-- ALSA with an accessible device (USB DAC, onboard analog, HDMI with a sink)
-- containers with `/dev/snd` passed through and the user in `audio`
+**Binary portability:** the helper is uploaded from the same build as `musshic`
+and needs a compatible architecture and a server libc at least as new as the
+helper’s build environment.
 
-The helper asks for 48 kHz and falls back across available output devices.
+## MPRIS and media keys
 
-If the host cannot play audio, the menu shows **“Not compatible for remote
-play”** and the reasons, for example:
+While the TUI runs, musshic exposes:
 
 ```
-✕ Remote play   Not compatible for remote play
-not compatible: no accessible audio output (add the SSH user to the audio group)
+org.mpris.MediaPlayer2.musshic
 ```
 
-`--remote` on an incompatible host prints the same verdict and continues with
-local playback rather than failing to start.
+Supported: play, pause, play/pause, stop, next, previous, seek, position,
+volume, metadata, and playback status. Omarchy’s `XF86Audio*` bindings already
+route through MPRIS, so the media keys, OSD, bar widget and media panel work
+without extra configuration. `playerctl` also works if installed:
 
-**Binary portability:** `musshic-remote` is uploaded from the same build as
-`musshic`. It requires a compatible architecture and a server libc at least as
-new as the one the helper was built against. If the helper cannot start, the
-host is reported as not compatible. Build on an older distribution (or in a
-container) if you need to support older servers.
+```bash
+playerctl --player=musshic play-pause
+playerctl --player=musshic next
+```
 
-## Menu
+Use `--no-mpris` to skip the D-Bus service. If tmux was started before the
+graphical session, `DBUS_SESSION_BUS_ADDRESS` may be missing; restart tmux from
+the session or import the environment.
 
-Press `m` to open the modal menu. It is a list of actions, designed to grow:
+## Themes
 
-- **Remote play** / **Play on this machine** — switch output, with the
-  compatibility verdict shown inline
-- **Filter library** — order by last added, album title, or artist
-- **Resources** — named, sandboxed music folders
-- **Playlists** — load a playlist from the server
-- **Help** — key reference
-- **Quit**
+The server stores only a preference. `theme = "omarchy"` follows the active
+Omarchy theme on whichever workstation is running:
 
-`j`/`k` move, `Enter` selects, `m`/`Esc` closes. Disabled entries stay visible
-with their reason instead of disappearing.
+```
+~/.local/state/omarchy/current/theme/colors.toml
+```
 
-## Keys
+with a fallback to `~/.config/omarchy/current/theme/colors.toml`. Theme names
+also work:
 
-| Key | Action |
-| --- | --- |
-| `m` | menu |
-| `j` / `k`, ↑ / ↓ | move |
-| `PageUp` / `PageDown` | move one page |
-| `Enter` / `l` | open folder or play file |
-| `Backspace` / `h` | parent folder (stops at resource root) |
-| `Tab` | switch browser / queue |
-| `Space` | pause / resume |
-| `←` / `→` | switch pane (browser/queue, filter tree/songs) |
-| `[` / `]` | seek -5 / +5 seconds |
-| `n` / `p` | next / previous track |
-| `+` / `-` | volume |
-| `f` | filter the library (last added / album / artist) |
-| `a` | append selected file to the queue |
-| `d` | remove selected queue entry |
-| `c` | clear queue |
-| `P` | playlists |
-| `R` | resources |
-| `s` | save queue to the loaded playlist |
-| `S` | save queue as a new playlist |
-| `v` | toggle spectrum |
-| `r` | refresh listing |
-| `g` / `G` | first / last entry |
-| `?` | in-app help |
-| `q` | quit |
+```bash
+musshic config set theme catppuccin   # Omarchy stock/user theme
+musshic config set theme dark         # built-in dark
+musshic config set theme light        # built-in light
+```
 
-Titles and album names are displayed with underscores replaced by spaces; the
-stored paths and playlist entries are unchanged.
+Resolution order: `~/.config/musshic/themes/<name>.toml`,
+`~/.config/omarchy/themes/<name>/colors.toml`, then
+`/usr/share/omarchy/themes/<name>/colors.toml`.
+
+## Playlists
+
+Playlists are plain M3U files in `~/.musshic/playlists/` on the server.
+
+```bash
+musshic --host docker playlist add ambient /srv/music/a.flac /srv/music/b.flac
+musshic --host docker playlist show ambient
+musshic --host docker playlist rm ambient
+```
+
+`P` loads a playlist as a normal track list (and starts the first track).
+`s` saves the currently visible track list — or updates the loaded playlist
+when you are inside it; `S` saves as a new name.
 
 ## Server layout
 
@@ -320,6 +349,7 @@ files:
 ~/.musshic/
 ├── VERSION
 ├── config.toml        preferences, named resources, default resource
+├── liked.toml         liked songs and liked albums
 ├── playlists/         M3U playlists
 ├── cache/             reserved
 ├── bin/
@@ -347,106 +377,38 @@ visualizer = "bars"
 volume = 0.8
 ```
 
-## Themes
-
-The server stores only a preference, never a palette. `theme = "omarchy"`
-follows the active Omarchy theme on whichever workstation is running:
-
-```
-~/.local/state/omarchy/current/theme/colors.toml
-```
-
-with a fallback to the older `~/.config/omarchy/current/theme/colors.toml`.
-The same shared config therefore looks native on every machine, light or dark.
-
-Theme names also work:
-
-```bash
-musshic config set theme catppuccin   # Omarchy stock/user theme
-musshic config set theme dark         # built-in dark
-musshic config set theme light        # built-in light
-```
-
-Resolution order: `~/.config/musshic/themes/<name>.toml`,
-`~/.config/omarchy/themes/<name>/colors.toml`, then
-`/usr/share/omarchy/themes/<name>/colors.toml`. A custom theme uses Omarchy’s
-keys (`background`, `foreground`, `accent`, `selection`, `muted`, `red`, …).
-
-## Filtering the library
-
-Press `f` to open the ordering modal:
-
-- **Last added** — albums ordered by their newest track
-- **Album title** — a flat album list, A–Z
-- **Artist** — artists with their albums nested one level beneath
-
-The left pane is the grouping; the right pane shows the songs for the selected
-artist or album and updates as you move. `Tab` or `←`/`→` switches between the
-tree and the songs, `Enter` on the tree moves to the songs, and `Enter` on a song plays
-that group (the group becomes the queue). `a` appends the selected song to the
-existing queue. `Esc` returns to the folder browser; the queue keeps playing.
-
-Opening the filter builds an index by walking the whole resource. The index is
-cached locally in `$XDG_CACHE_HOME/musshic/` (usually `~/.cache/musshic/`), so
-later opens are instant; `r` inside
-the filter re-walks the resource. On a remote host the walk runs on the server
-and travels as one listing.
-
-Artist and album come from the folder layout:
-
-```
-Music/Artist/Album/Track.flac     → Artist / Album
-Music/Artist/Album/CD2/02.flac    → Artist / Album   (disc folder skipped)
-Music/Album/Track.flac            → Unknown Artist / Album
-Music/Track.flac                  → Unknown Artist / Unknown Album
-```
-
-The index sees audio files only; hidden folders are skipped.
-
-## Playlists
-
-Playlists are plain M3U files in `~/.musshic/playlists/` on the server.
-
-```bash
-musshic --host docker playlist add ambient /srv/music/a.flac /srv/music/b.flac
-musshic --host docker playlist show ambient
-musshic --host docker playlist rm ambient
-```
-
-In the player, `P` opens the list; `s` saves the current queue to the loaded
-playlist and `S` saves as a new name.
-
 ## Isolation and security
 
 Isolation is the SSH login. Each user has their own home, so `~/.musshic` is
-private; two users can share a read-only music tree and keep independent
+private; two users can share a read-only music tree and keep independent likes,
 playlists and settings. Nothing is stored beside the audio.
 
 - Directories `0700`, files `0600`; symlinked `~/.musshic` is refused.
-- Playlist names are validated; writes are atomic.
+- Playlist names are validated; config, likes and playlists are written
+  atomically.
 - The agent only touches `$HOME/.musshic`.
-- The browser is confined to resources. Playlists are trusted user data and may
-  reference absolute paths; the TUI cannot browse them.
-- The remote helper is uploaded only when remote play is requested, with mode
-  `0700`, and is killed when the channel closes.
+- The browser is confined to resources. Playlists and likes are trusted user
+  data and may reference absolute paths.
+- The remote helper is uploaded only when remote play is requested and is
+  killed when the channel closes.
 
 ## Troubleshooting
 
 **“not found on host: /path”** — the path must exist on the connected host.
-Check with `ssh host ls /path`. A local connection cannot see remote mounts;
-use `--host`.
+Check `ssh host ls /path`. A local connection cannot see remote mounts; use
+`--host`.
 
 **“Not compatible for remote play”** — the menu or `--remote` prints reasons.
-Common causes:
+Common causes: no PipeWire/PulseAudio session and `/dev/snd` not readable
+(add the user to `audio`), HDMI with no connected sink, missing `ffmpeg` or
+`libasound`, or a helper that cannot run on that architecture/libc.
 
-- no PipeWire/PulseAudio session and `/dev/snd` not readable: add the user to
-  `audio` (`sudo usermod -aG audio USER`, then reconnect) or use a desktop host
-- HDMI output with no connected sink
-- `ffmpeg` or `libasound` missing on the server
-- the helper cannot run there (architecture or older libc)
+**Durations stay `--:--`** — the batch is still running, the file is corrupt,
+or `ffprobe` cannot read it. `r` refreshes the listing/filter index.
 
-**Remote audio is silent but compatible** — check the server's mixer and that
-the chosen output (HDMI vs analog vs USB) is connected and unmuted.
+**Media keys do nothing** — check
+`busctl --user list | grep org.mpris.MediaPlayer2.musshic`. If missing, the
+app was probably started without a session bus (tmux/SSH).
 
 **“musshic-remote was not found next to musshic”** — install both binaries into
 the same directory.
@@ -454,22 +416,44 @@ the same directory.
 **SSH does not connect** — key authentication only (`BatchMode=yes`).
 `ssh -o BatchMode=yes HOST true` must succeed.
 
-**Tab completion does not find a folder** — hidden directories are not listed;
-paths are resolved on the connected host, not locally.
+## Keys
+
+| Key | Action |
+| --- | --- |
+| `j` / `k`, ↑ / ↓ | move |
+| `PageUp` / `PageDown` | move one page |
+| `Enter` / `l` | open folder, enter filter level, or play track |
+| `Backspace` / `h` / `←` | back |
+| `→` | forward |
+| `Esc` | leave filter or clear status |
+| `Space` | pause / resume |
+| `[` / `]` | seek -5 / +5 seconds |
+| `n` / `p` | next / previous track |
+| `+` / `-` | volume |
+| `Shift+L` | like track or album |
+| `Shift+R` | unlike track or album |
+| `f` | filter (artist / album / last added) |
+| `P` | playlists |
+| `m` | menu (remote play, filter, resources, playlists, help, quit) |
+| `s` / `S` | save visible list / save as |
+| `r` | refresh listing or reindex filter |
+| `v` | toggle spectrum |
+| `g` / `G` | first / last entry |
+| `?` | in-app help |
+| `q` | quit |
 
 ## Limitations
 
 - One host per session; switching hosts means restarting.
+- No queue view; playback order is the list you started from.
 - No search or incremental filter yet.
-- Browser is sandboxed to resources; playlists are trusted user data.
-- The filter derives artist/album from folder names, not embedded tags.
-- Queue changes stay in memory until saved (volume/theme/visualizer persist).
+- Browser is sandboxed to resources; playlists and likes are trusted user data.
 - Hidden files and directories are not listed.
 - Remote seeking restarts the decoder, so there is a brief gap.
 - No gapless playback, ReplayGain, or crossfade.
 - Playlist writes are last-writer-wins.
-- Remote play depends on the server's audio setup and binary compatibility.
-- One remote helper binary is supported per architecture/libc pairing.
+- Artist/album metadata is derived from folder names, not embedded tags.
+- Remote play depends on the server’s audio setup and binary compatibility.
 
 ## Development
 
@@ -479,17 +463,18 @@ cargo build --release
 musshic selftest
 ```
 
-Workspace layout:
-
 ```
 src/
 ├── lib.rs             shared library
 ├── main.rs            CLI + TUI entry point
-├── ui.rs              ratatui interface, menu, resources, spectrum drawing
+├── ui.rs              ratatui UI, single list, Home, filter, likes
 ├── player.rs          ffmpeg decoder, ring buffer, cpal output
+├── mpris.rs           desktop media integration
 ├── spectrum.rs        4096-point FFT, log bars, smoothing
-├── transport.rs       local/SSH agent, config/playlists, ffmpeg commands
+├── transport.rs       local/SSH agent, files, ffmpeg and ffprobe batches
 ├── remote.rs          compatibility probe, helper upload, JSON protocol
+├── library.rs         artist/album index and duration helpers
+├── likes.rs           liked songs/albums model
 ├── config.rs          server + local config
 ├── theme.rs           Omarchy theme loading
 ├── playlist.rs        M3U parsing/rendering
@@ -497,8 +482,5 @@ src/
 └── bin/
     └── musshic-remote.rs   server-side playback helper
 ```
-
-`src/agent.sh` and the helper protocol are versioned; bump the agent version in
-both places when changing it.
 
 Licensed under MIT.
