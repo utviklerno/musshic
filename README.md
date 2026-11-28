@@ -282,12 +282,14 @@ with their reason instead of disappearing.
 | Key | Action |
 | --- | --- |
 | `m` | menu |
-| `j` / `k`, arrows | move |
+| `j` / `k`, ↑ / ↓ | move |
+| `PageUp` / `PageDown` | move one page |
 | `Enter` / `l` | open folder or play file |
 | `Backspace` / `h` | parent folder (stops at resource root) |
 | `Tab` | switch browser / queue |
 | `Space` | pause / resume |
-| `←` / `→` | seek -5 / +5 seconds |
+| `←` / `→` | switch pane (browser/queue, filter tree/songs) |
+| `[` / `]` | seek -5 / +5 seconds |
 | `n` / `p` | next / previous track |
 | `+` / `-` | volume |
 | `f` | filter the library (last added / album / artist) |
@@ -377,8 +379,8 @@ Press `f` to open the ordering modal:
 - **Artist** — artists with their albums nested one level beneath
 
 The left pane is the grouping; the right pane shows the songs for the selected
-artist or album and updates as you move. `Tab` switches between the tree and
-the songs, `Enter` on the tree moves to the songs, and `Enter` on a song plays
+artist or album and updates as you move. `Tab` or `←`/`→` switches between the
+tree and the songs, `Enter` on the tree moves to the songs, and `Enter` on a song plays
 that group (the group becomes the queue). `a` appends the selected song to the
 existing queue. `Esc` returns to the folder browser; the queue keeps playing.
 

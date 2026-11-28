@@ -289,6 +289,7 @@ struct App {
     list_tx: mpsc::Sender<ListResult>,
     list_rx: mpsc::Receiver<ListResult>,
     list_gen: u64,
+    page_step: isize,
     probe_tx: mpsc::Sender<(String, Option<f64>)>,
     probe_rx: mpsc::Receiver<(String, Option<f64>)>,
     last_device_error: Option<String>,
@@ -501,6 +502,7 @@ impl App {
             list_tx,
             list_rx,
             list_gen: 0,
+            page_step: 10,
             probe_tx,
             probe_rx,
             last_device_error: None,
@@ -785,6 +787,20 @@ impl App {
                     }
                 }
             }
+            KeyCode::PageDown => {
+                if self.filter.is_some() {
+                    self.move_filter(self.page_step);
+                } else {
+                    self.move_selection(self.page_step);
+                }
+            }
+            KeyCode::PageUp => {
+                if self.filter.is_some() {
+                    self.move_filter(-self.page_step);
+                } else {
+                    self.move_selection(-self.page_step);
+                }
+            }
             KeyCode::Char('j') | KeyCode::Down => {
                 if self.filter.is_some() {
                     self.move_filter(1);
@@ -822,8 +838,22 @@ impl App {
             }
             KeyCode::Backspace | KeyCode::Char('\u{7f}') | KeyCode::Char('h') => self.go_up(),
             KeyCode::Char(' ') => self.toggle_pause(),
-            KeyCode::Right => self.seek_by(5.0),
-            KeyCode::Left => self.seek_by(-5.0),
+            KeyCode::Right => {
+                if self.filter.is_some() {
+                    self.set_filter_focus(FilterFocus::Songs);
+                } else {
+                    self.focus = Focus::Queue;
+                }
+            }
+            KeyCode::Left => {
+                if self.filter.is_some() {
+                    self.set_filter_focus(FilterFocus::Tree);
+                } else {
+                    self.focus = Focus::Browser;
+                }
+            }
+            KeyCode::Char(']') => self.seek_by(5.0),
+            KeyCode::Char('[') => self.seek_by(-5.0),
             KeyCode::Char('n') | KeyCode::Char('.') => self.next_track(false),
             KeyCode::Char('p') | KeyCode::Char(',') => self.previous_track(),
             KeyCode::Char('+') | KeyCode::Char('=') => self.change_volume(0.05),
@@ -893,7 +923,21 @@ impl App {
         match popup {
             Popup::Filter { mut selected } => match key.code {
                 KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('f') => {}
-                KeyCode::Char('j') | KeyCode::Down => {
+                KeyCode::PageDown => {
+                if self.filter.is_some() {
+                    self.move_filter(self.page_step);
+                } else {
+                    self.move_selection(self.page_step);
+                }
+            }
+            KeyCode::PageUp => {
+                if self.filter.is_some() {
+                    self.move_filter(-self.page_step);
+                } else {
+                    self.move_selection(-self.page_step);
+                }
+            }
+            KeyCode::Char('j') | KeyCode::Down => {
                     selected = (selected + 1).min(2);
                     self.popup = Some(Popup::Filter { selected });
                 }
@@ -914,7 +958,21 @@ impl App {
             },
             Popup::Menu { mut selected } => match key.code {
                 KeyCode::Esc | KeyCode::Char('m') | KeyCode::Char('q') => {}
-                KeyCode::Char('j') | KeyCode::Down => {
+                KeyCode::PageDown => {
+                if self.filter.is_some() {
+                    self.move_filter(self.page_step);
+                } else {
+                    self.move_selection(self.page_step);
+                }
+            }
+            KeyCode::PageUp => {
+                if self.filter.is_some() {
+                    self.move_filter(-self.page_step);
+                } else {
+                    self.move_selection(-self.page_step);
+                }
+            }
+            KeyCode::Char('j') | KeyCode::Down => {
                     let count = self.menu_entries().len();
                     if count > 0 {
                         selected = (selected + 1).min(count - 1);
@@ -966,7 +1024,21 @@ impl App {
             },
             Popup::Playlists { mut selected } => match key.code {
                 KeyCode::Esc | KeyCode::Char('q') => {}
-                KeyCode::Char('j') | KeyCode::Down => {
+                KeyCode::PageDown => {
+                if self.filter.is_some() {
+                    self.move_filter(self.page_step);
+                } else {
+                    self.move_selection(self.page_step);
+                }
+            }
+            KeyCode::PageUp => {
+                if self.filter.is_some() {
+                    self.move_filter(-self.page_step);
+                } else {
+                    self.move_selection(-self.page_step);
+                }
+            }
+            KeyCode::Char('j') | KeyCode::Down => {
                     if !self.playlists.is_empty() {
                         selected = (selected + 1).min(self.playlists.len() - 1);
                     }
@@ -985,7 +1057,21 @@ impl App {
             },
             Popup::Resources { mut selected } => match key.code {
                 KeyCode::Esc | KeyCode::Char('q') => {}
-                KeyCode::Char('j') | KeyCode::Down => {
+                KeyCode::PageDown => {
+                if self.filter.is_some() {
+                    self.move_filter(self.page_step);
+                } else {
+                    self.move_selection(self.page_step);
+                }
+            }
+            KeyCode::PageUp => {
+                if self.filter.is_some() {
+                    self.move_filter(-self.page_step);
+                } else {
+                    self.move_selection(-self.page_step);
+                }
+            }
+            KeyCode::Char('j') | KeyCode::Down => {
                     if !self.cfg.library.resources.is_empty() {
                         selected = (selected + 1).min(self.cfg.library.resources.len() - 1);
                     }
@@ -1701,6 +1787,12 @@ impl App {
         }
     }
 
+    fn set_filter_focus(&mut self, focus: FilterFocus) {
+        if let Some(filter) = &mut self.filter {
+            filter.focus = focus;
+        }
+    }
+
     fn toggle_filter_focus(&mut self) {
         if let Some(filter) = &mut self.filter {
             filter.focus = match filter.focus {
@@ -2172,6 +2264,7 @@ impl App {
             ])
             .split(area);
 
+        self.page_step = layout[1].height.saturating_sub(2).max(1) as isize;
         self.draw_header(frame, layout[0]);
         let body = Layout::default()
             .direction(Direction::Horizontal)
@@ -2760,7 +2853,7 @@ impl App {
                 FilterFocus::Songs => "songs",
             };
             format!(
-                " {where_} · j/k move · tab switch · enter {} · a add · f order · esc back · space pause · ? help · q quit",
+                " {where_} · ←/→ panes · [ ] seek · j/k/pgup/pgdn move · enter {} · a add · f order · esc back · q quit",
                 if filter.focus == FilterFocus::Tree {
                     "songs"
                 } else {
@@ -2773,7 +2866,7 @@ impl App {
                 Focus::Queue => "queue",
             };
             format!(
-                " {focus} · space pause · ←/→ seek · n/p track · a add · f filter · m menu · P playlists · R resources · s save · ? help · q quit"
+                " {focus} · ←/→ panes · [ ] seek · j/k/pgup/pgdn move · space pause · a add · f filter · m menu · q quit"
             )
         };
         frame.render_widget(
@@ -3093,11 +3186,13 @@ impl App {
                     Line::from(Span::styled("keys", Style::default().fg(self.theme.accent).add_modifier(Modifier::BOLD))),
                     Line::from(""),
                     Line::from("j / k, ↑ / ↓     move"),
+                    Line::from("pgup / pgdn      move one page"),
                     Line::from("enter / l        open dir or play file"),
                     Line::from("backspace / h    parent directory"),
                     Line::from("tab              switch browser / queue"),
                     Line::from("space            pause / resume"),
-                    Line::from("← / →            seek -5 / +5 seconds"),
+                    Line::from("← / →            switch pane (browser/queue, tree/songs)"),
+                    Line::from("[ / ]            seek -5 / +5 seconds"),
                     Line::from("n / p            next / previous track"),
                     Line::from("+ / -            volume"),
                     Line::from("a                add selected file to queue"),
