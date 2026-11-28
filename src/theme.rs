@@ -24,8 +24,6 @@ pub struct Theme {
     pub error: Color,
     pub warn: Color,
     pub good: Color,
-    /// Spectrum gradient, low → high.
-    pub gradient: Vec<Color>,
 }
 
 impl Default for Theme {
@@ -48,13 +46,6 @@ fn builtin_dark(name: &str) -> Theme {
         error: rgb("#f38ba8"),
         warn: rgb("#f9e2af"),
         good: rgb("#a6e3a1"),
-        gradient: vec![
-            rgb("#89b4fa"),
-            rgb("#94e2d5"),
-            rgb("#a6e3a1"),
-            rgb("#f9e2af"),
-            rgb("#f38ba8"),
-        ],
     }
 }
 
@@ -72,13 +63,6 @@ fn builtin_light(name: &str) -> Theme {
         error: rgb("#d20f39"),
         warn: rgb("#df8e1d"),
         good: rgb("#40a02b"),
-        gradient: vec![
-            rgb("#1e66f5"),
-            rgb("#179299"),
-            rgb("#40a02b"),
-            rgb("#df8e1d"),
-            rgb("#d20f39"),
-        ],
     }
 }
 
@@ -218,10 +202,6 @@ fn from_colors(name: String, text: &str) -> Option<Theme> {
     let red = get("red").unwrap_or_else(|| rgb("#f38ba8"));
     let yellow = get("yellow").unwrap_or_else(|| rgb("#f9e2af"));
     let green = get("green").unwrap_or_else(|| rgb("#a6e3a1"));
-    let cyan = get("cyan").unwrap_or(get("blue").unwrap_or(accent));
-    let blue = get("blue").unwrap_or(accent);
-
-    let gradient = vec![blue, cyan, green, yellow, red];
 
     Some(Theme {
         name,
@@ -236,7 +216,6 @@ fn from_colors(name: String, text: &str) -> Option<Theme> {
         error: red,
         warn: yellow,
         good: green,
-        gradient,
     })
 }
 
@@ -260,20 +239,3 @@ pub fn blend(a: Color, b: Color, t: f32) -> Color {
     }
 }
 
-impl Theme {
-    /// Map 0..1 to the spectrum gradient.
-    pub fn spectrum_color(&self, level: f32) -> Color {
-        if self.gradient.is_empty() {
-            return self.accent;
-        }
-        let level = level.clamp(0.0, 1.0);
-        let scaled = level * (self.gradient.len() - 1) as f32;
-        let idx = scaled.floor() as usize;
-        let frac = scaled - idx as f32;
-        if idx + 1 >= self.gradient.len() {
-            self.gradient[self.gradient.len() - 1]
-        } else {
-            blend(self.gradient[idx], self.gradient[idx + 1], frac)
-        }
-    }
-}

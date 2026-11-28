@@ -3,14 +3,18 @@
 use rustfft::num_complex::Complex;
 use rustfft::{Fft, FftPlanner};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 pub const FFT_SIZE: usize = 4096;
+pub const PEAK_THRESHOLD: f32 = 0.60;
+const PEAK_HOLD: Duration = Duration::from_secs(1);
 const MIN_HZ: f32 = 30.0;
 const MAX_HZ: f32 = 18_000.0;
 
 pub struct Spectrum {
     levels: Vec<f32>,
     peaks: Vec<f32>,
+    peak_hold_until: Vec<Instant>,
     bars: usize,
     fft: Arc<dyn Fft<f32>>,
     window: Vec<f32>,
@@ -32,6 +36,7 @@ impl Spectrum {
         let mut spectrum = Self {
             levels: vec![0.0; bars.max(1)],
             peaks: vec![0.0; bars.max(1)],
+            peak_hold_until: vec![Instant::now(); bars.max(1)],
             bars: bars.max(1),
             fft,
             window,
@@ -54,6 +59,7 @@ impl Spectrum {
         let copy = old.len().min(bars);
         self.levels[..copy].copy_from_slice(&old[..copy]);
         self.peaks = vec![0.0; bars];
+        self.peak_hold_until = vec![Instant::now(); bars];
         self.build_ranges();
     }
 
@@ -82,19 +88,22 @@ impl Spectrum {
         }
     }
 
+    pub fn reset(&mut self) {
+        self.levels.fill(0.0);
+        self.peaks.fill(0.0);
+        self.peak_hold_until.fill(Instant::now());
+    }
+
     pub fn update(&mut self, samples: &[f32]) {
         let n = FFT_SIZE;
-        let available = samples.len().min(n);
+        if samples.len() < n {
+            // Avoid zero-padding transients when a track starts.
+            return;
+        }
+        let window = &samples[samples.len() - n..];
+        let mean = window.iter().sum::<f32>() / n as f32;
         for i in 0..n {
-            let sample = if available == 0 {
-                0.0
-            } else if available == n {
-                samples[i]
-            } else if i >= n - available {
-                samples[i - (n - available)]
-            } else {
-                0.0
-            };
+            let sample = window[i] - mean;
             self.buffer[i] = Complex::new(sample * self.window[i], 0.0);
         }
 
@@ -119,8 +128,11 @@ impl Spectrum {
             } else {
                 current * 0.84 + level * 0.16
             };
-            if self.levels[i] > self.peaks[i] {
+            if self.levels[i] >= self.peaks[i] {
                 self.peaks[i] = self.levels[i];
+                if self.levels[i] >= PEAK_THRESHOLD {
+                    self.peak_hold_until[i] = Instant::now() + PEAK_HOLD;
+                }
             }
         }
     }
@@ -132,8 +144,16 @@ impl Spectrum {
     }
 
     pub fn decay_peaks(&mut self) {
-        for peak in &mut self.peaks {
-            *peak = (*peak - 0.01).max(0.0);
+        let now = Instant::now();
+        for (index, peak) in self.peaks.iter_mut().enumerate() {
+            if now < self.peak_hold_until[index] {
+                continue;
+            }
+            if *peak > self.levels[index] {
+                *peak = (*peak - 0.02).max(self.levels[index]);
+            } else {
+                *peak = self.levels[index];
+            }
         }
     }
 
@@ -143,5 +163,39 @@ impl Spectrum {
 
     pub fn peaks(&self) -> &[f32] {
         &self.peaks
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn loud_peak_holds_after_silence() {
+        let mut spectrum = Spectrum::new(96);
+        let mut phase = 0.0f32;
+        for _ in 0..30 {
+            let samples: Vec<f32> = (0..FFT_SIZE)
+                .map(|_| {
+                    phase += 0.04;
+                    (phase.sin() * 0.9).to_owned()
+                })
+                .collect();
+            spectrum.update(&samples);
+            spectrum.decay_peaks();
+        }
+        let max_level = spectrum.bars().iter().cloned().fold(0.0f32, f32::max);
+        let max_peak = spectrum.peaks().iter().cloned().fold(0.0f32, f32::max);
+        println!("loud level={max_level} peak={max_peak}");
+        assert!(max_peak > 0.3, "no peak above noise: {max_peak}");
+
+        for _ in 0..10 {
+            spectrum.update(&vec![0.0; FFT_SIZE]);
+            spectrum.decay_peaks();
+        }
+        let held = spectrum.peaks().iter().cloned().fold(0.0f32, f32::max);
+        let level_now = spectrum.bars().iter().cloned().fold(0.0f32, f32::max);
+        println!("after silence level={level_now} held_peak={held}");
+        assert!(held > level_now + 0.1, "peak did not hang: {held} vs {level_now}");
     }
 }

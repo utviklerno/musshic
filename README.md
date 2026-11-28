@@ -46,7 +46,9 @@ same setup. The audio library itself is never written to.
 - **Filter view** — drill down by artist → albums → tracks, or browse albums by
   title or last added.
 - **Spectrum analyser** — 4096-point FFT, 1/8-cell Unicode bars
-  (`▁▂▃▄▅▆▇█`), log-spaced 30 Hz–18 kHz, smoothing and peak hold.
+  (`▁▂▃▄▅▆▇█`), log-spaced 30 Hz–18 kHz, smoothing, and narrow peak markers
+  that hold for one second above 60 %. The green→yellow→orange→red palette is
+  fixed and does not follow the UI theme.
 - **MPRIS** — media keys, Omarchy’s media OSD/bar, and MPRIS controllers drive
   the player. `--no-mpris` disables it.
 - **Omarchy theme aware** — `theme = "omarchy"` follows the active theme on each
@@ -263,6 +265,24 @@ collects the paths without a cached duration and probes them in the background:
 Results are cached by host + path in `$XDG_CACHE_HOME/musshic/durations.tsv`.
 Known durations appear immediately; unknown ones show `--:--` until the batch
 finishes. Stale batches are harmless.
+
+## Spectrum
+
+- Bars use `▁▂▃▄▅▆▇█`, 1/8-cell vertical resolution.
+- Peak references use the narrow quarter-height glyphs
+  `U+1CE49`–`U+1CE4C` (¼, ½, ¾, full cell).
+- A peak marker is drawn **only when that band reaches 60 % or higher**.
+- Above 60 %, the marker keeps the gradient colour of its own peak height for
+  about one second, then fades.
+- The palette is fixed: green → yellow → orange → red. It is independent of the
+  Omarchy/UI theme.
+- Peaks reset when a new track starts; the analyser ignores the first FFT
+  window so startup zero-padding and DC rumble do not create false low-band
+  peaks.
+- Locally and remotely (`--remote`) the same peak state is shown.
+
+Those U+1CE4x glyphs are new enough that some terminal fonts do not contain
+them. Adwaita Mono does; otherwise the terminal will fall back to another font.
 
 ## Playback modes
 

@@ -1831,6 +1831,9 @@ impl App {
         };
         self.current = Some(index);
         self.status = None;
+        self.spectrum.reset();
+        self.remote_levels.clear();
+        self.remote_peaks.clear();
         if !self.durations.contains_key(&self.duration_key(&track.path)) {
             self.request_durations(vec![track.path.clone()]);
         }
@@ -3364,6 +3367,8 @@ impl App {
 
         // Unicode block elements: 1/8 → 8/8 of a cell.
         const EIGHTHS: [&str; 8] = ["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"];
+        // Narrow quarter-height peak stems, 1/4 → 4/4 of a cell.
+        const PEAKS: [&str; 4] = ["\u{1CE49}", "\u{1CE4A}", "\u{1CE4B}", "\u{1CE4C}"];
 
         for x in 0..bars {
             let level = levels[x].clamp(0.0, 1.0);
@@ -3376,7 +3381,7 @@ impl App {
                     let t = (row as f32 + 1.0) / height;
                     buffer[(inner.x + x as u16, y)]
                         .set_symbol("█")
-                        .set_fg(self.theme.spectrum_color(t));
+                        .set_fg(spectrum_color(t));
                 }
                 if remainder > 0 {
                     let row = full as u16;
@@ -3385,22 +3390,27 @@ impl App {
                         let t = (filled as f32 / 8.0) / height;
                         buffer[(inner.x + x as u16, y)]
                             .set_symbol(EIGHTHS[(remainder - 1) as usize])
-                            .set_fg(self.theme.spectrum_color(t));
+                            .set_fg(spectrum_color(t));
                     }
                 }
             }
 
-            // Peak-hold as an upper-eighth line, also at 1/8-cell resolution.
+            // Peak reference: narrow quarter-height stems, only above 60 %.
             let peak = peaks[x].clamp(0.0, 1.0);
-            let peak_filled =
-                ((peak * height * 8.0).round() as u32).min(eighth_cells);
-            if peak > 0.03 && peak_filled > filled {
-                let cell = (peak_filled - 1) / 8;
-                if cell < inner.height as u32 {
-                    let y = inner.bottom() - 1 - cell as u16;
-                    buffer[(inner.x + x as u16, y)]
-                        .set_symbol("▔")
-                        .set_fg(self.theme.fg);
+            if peak >= crate::spectrum::PEAK_THRESHOLD {
+                let peak_units = ((peak * height * 4.0).round() as u32)
+                    .min(inner.height as u32 * 4);
+                let filled_units = ((level * height * 4.0).round() as u32)
+                    .min(inner.height as u32 * 4);
+                if peak_units > filled_units {
+                    let cell = (peak_units - 1) / 4;
+                    let remainder = peak_units - cell * 4;
+                    if cell < inner.height as u32 {
+                        let y = inner.bottom() - 1 - cell as u16;
+                        buffer[(inner.x + x as u16, y)]
+                            .set_symbol(PEAKS[(remainder - 1) as usize])
+                            .set_fg(spectrum_color(peak));
+                    }
                 }
             }
         }
@@ -3896,6 +3906,31 @@ fn level_artist(level: &FilterLevel) -> String {
         FilterLevel::Albums { artist } => artist.clone(),
         _ => String::new(),
     }
+}
+
+fn spectrum_color(level: f32) -> ratatui::style::Color {
+    use ratatui::style::Color;
+    const STOPS: [(u8, u8, u8); 4] = [
+        (80, 200, 80),
+        (230, 220, 60),
+        (255, 150, 40),
+        (230, 50, 50),
+    ];
+    let level = level.clamp(0.0, 1.0);
+    let scaled = level * (STOPS.len() - 1) as f32;
+    let index = scaled.floor() as usize;
+    let fraction = scaled - index as f32;
+    if index + 1 >= STOPS.len() {
+        let (r, g, b) = STOPS[STOPS.len() - 1];
+        return Color::Rgb(r, g, b);
+    }
+    let (r1, g1, b1) = STOPS[index];
+    let (r2, g2, b2) = STOPS[index + 1];
+    Color::Rgb(
+        (r1 as f32 + (r2 as f32 - r1 as f32) * fraction).round() as u8,
+        (g1 as f32 + (g2 as f32 - g1 as f32) * fraction).round() as u8,
+        (b1 as f32 + (b2 as f32 - b1 as f32) * fraction).round() as u8,
+    )
 }
 
 fn display_title(value: &str) -> String {
