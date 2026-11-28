@@ -1,0 +1,2450 @@
+use anyhow::Result;
+use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use ratatui::layout::{Constraint, Direction, Layout, Rect};
+use ratatui::style::{Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, Clear, Gauge, List, ListItem, ListState, Paragraph, Wrap};
+use ratatui::Frame;
+use std::collections::HashMap;
+use std::fs;
+use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
+
+use crate::config::{self, PlaybackConfig, ResourceConfig, ServerConfig, UiConfig};
+use crate::player::{Player, PlayerEvent};
+use crate::playlist;
+use crate::remote::{self, CompatState, RemoteCompat, RemoteSession};
+use crate::spectrum::Spectrum;
+use crate::theme::Theme;
+use crate::transport::{Entry, PathKind, Transport};
+
+type ListResult = (u64, String, Result<Vec<Entry>, String>);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Focus {
+    Browser,
+    Queue,
+}
+
+struct Browser {
+    cwd: String,
+    root: String,
+    root_name: String,
+    entries: Vec<Entry>,
+    selected: usize,
+    loading: bool,
+}
+
+impl Browser {
+    fn has_root(&self) -> bool {
+        !self.root.is_empty()
+    }
+}
+
+#[derive(Clone)]
+struct Track {
+    path: String,
+    title: String,
+}
+
+impl Track {
+    fn new(path: String) -> Self {
+        Self {
+            title: playlist::title_for(&path),
+            path,
+        }
+    }
+}
+
+enum Output {
+    Local(Player),
+    Remote(RemoteSession),
+}
+
+impl Output {
+    fn is_remote(&self) -> bool {
+        matches!(self, Output::Remote(_))
+    }
+
+    fn load(&self, transport: &Transport, path: &str, seek: f64) -> Result<()> {
+        match self {
+            Output::Local(player) => {
+                let command = transport.play_command(path, seek);
+                player.pause(false);
+                player.load(command, seek);
+                Ok(())
+            }
+            Output::Remote(session) => session.load(path, seek),
+        }
+    }
+
+    fn stop(&self) {
+        match self {
+            Output::Local(player) => player.stop(),
+            Output::Remote(session) => session.stop(),
+        }
+    }
+
+    fn toggle_pause(&self) {
+        match self {
+            Output::Local(player) => player.toggle_pause(),
+            Output::Remote(session) => session.toggle_pause(),
+        }
+    }
+
+    fn is_paused(&self) -> bool {
+        match self {
+            Output::Local(player) => player.is_paused(),
+            Output::Remote(session) => session.is_paused(),
+        }
+    }
+
+    fn set_volume(&self, volume: f32) {
+        match self {
+            Output::Local(player) => player.set_volume(volume),
+            Output::Remote(session) => session.set_volume(volume),
+        }
+    }
+
+    fn position_secs(&self) -> f64 {
+        match self {
+            Output::Local(player) => player.position_secs(),
+            Output::Remote(session) => session.position_secs(),
+        }
+    }
+
+    fn is_active(&self) -> bool {
+        match self {
+            Output::Local(player) => player.is_active(),
+            Output::Remote(session) => session.is_active(),
+        }
+    }
+
+    fn poll(&self) -> Option<PlayerEvent> {
+        match self {
+            Output::Local(player) => player.poll(),
+            Output::Remote(session) => session.poll(),
+        }
+    }
+
+    fn device_error(&self) -> Option<String> {
+        match self {
+            Output::Local(player) => player.device_error(),
+            Output::Remote(_) => None,
+        }
+    }
+
+    fn local_snapshot(&self) -> Vec<f32> {
+        match self {
+            Output::Local(player) => player.monitor_snapshot(),
+            Output::Remote(_) => Vec::new(),
+        }
+    }
+
+    fn remote_bars(&self) -> Option<(Vec<f32>, Vec<f32>)> {
+        match self {
+            Output::Remote(session) => Some((session.bars(), session.peaks())),
+            Output::Local(_) => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MenuAction {
+    ToggleRemote,
+    Resources,
+    Playlists,
+    Help,
+    Quit,
+}
+
+struct MenuEntry {
+    label: String,
+    hint: String,
+    enabled: bool,
+    action: MenuAction,
+}
+
+#[derive(Clone)]
+enum Popup {
+    Playlists { selected: usize },
+    Resources { selected: usize },
+    Menu { selected: usize },
+    SaveAs { input: String },
+    AddResource {
+        name: String,
+        path: String,
+        field: AddField,
+    },
+    Help,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AddField {
+    Name,
+    Path,
+}
+
+struct Status {
+    text: String,
+    error: bool,
+}
+
+struct App {
+    transport: Transport,
+    cfg: ServerConfig,
+    config_dirty: bool,
+    theme: Theme,
+    browser: Browser,
+    queue: Vec<Track>,
+    current: Option<usize>,
+    queue_selected: usize,
+    output: Option<Output>,
+    remote_compat: RemoteCompat,
+    remote_checking: bool,
+    remote_tx: mpsc::Sender<Result<remote::Activation, String>>,
+    remote_rx: mpsc::Receiver<Result<remote::Activation, String>>,
+    pending_switch: Option<Option<usize>>,
+    remote_levels: Vec<f32>,
+    remote_peaks: Vec<f32>,
+    spectrum: Spectrum,
+    visualizer: bool,
+    volume: f32,
+    focus: Focus,
+    status: Option<Status>,
+    popup: Option<Popup>,
+    playlists: Vec<String>,
+    loaded_playlist: Option<String>,
+    durations: HashMap<String, f64>,
+    should_quit: bool,
+    list_tx: mpsc::Sender<ListResult>,
+    list_rx: mpsc::Receiver<ListResult>,
+    list_gen: u64,
+    probe_tx: mpsc::Sender<(String, Option<f64>)>,
+    probe_rx: mpsc::Receiver<(String, Option<f64>)>,
+    last_device_error: Option<String>,
+}
+
+pub fn run(host_arg: Option<String>, remote_requested: bool) -> Result<()> {
+    let local = config::load_local()?;
+    let host = config::resolve_host(&local, host_arg.as_deref());
+
+    if host.target.is_some() {
+        eprintln!("musshic: connecting to {} ...", host.name);
+    }
+    let transport = Transport::connect(&host)?;
+    let cfg = load_server_config(&transport)?;
+    let theme = Theme::load(&cfg.ui.theme);
+    let durations = load_durations();
+
+    let mut compat = if transport.is_remote() {
+        remote::precheck(&transport)
+    } else {
+        RemoteCompat::incompatible(vec![
+            "the local host is already the playback machine".into(),
+        ])
+    };
+
+    let mut initial_remote = None;
+    if remote_requested {
+        if transport.is_remote() {
+            eprintln!("musshic: checking remote playback on {} ...", transport.label);
+            if compat.is_incompatible() {
+                eprintln!("musshic: Not compatible for remote play");
+                for detail in &compat.details {
+                    eprintln!("  - {detail}");
+                }
+                eprintln!("musshic: continuing with local playback");
+            } else {
+                match remote::activate(&transport) {
+                    Ok(activation) => {
+                        initial_remote = Some(activation.session);
+                        compat = activation.compat;
+                    }
+                    Err(err) => {
+                        eprintln!("musshic: Not compatible for remote play: {err:#}");
+                        eprintln!("musshic: continuing with local playback");
+                        compat = RemoteCompat::incompatible(vec![format!("{err:#}")]);
+                    }
+                }
+            }
+        } else {
+            eprintln!(
+                "musshic: Not compatible for remote play: the local host is already the playback machine"
+            );
+        }
+    }
+
+    let output = if let Some(session) = initial_remote {
+        Some(Output::Remote(session))
+    } else {
+        match Player::new(cfg.playback.volume) {
+            Ok(player) => Some(Output::Local(player)),
+            Err(err) => {
+                eprintln!("musshic: audio output unavailable: {err:#}");
+                None
+            }
+        }
+    };
+
+    let mut app = App::new(transport, cfg, theme, output, durations, compat);
+    if let Some(index) = app.cfg.library.default_index() {
+        app.open_resource(index);
+    } else {
+        // Nothing is browsable until a named resource is added.
+        app.popup = Some(Popup::Resources { selected: 0 });
+    }
+
+    let mut terminal = ratatui::init();
+    let result = app.run(&mut terminal);
+    ratatui::restore();
+
+    if app.config_dirty {
+        if let Ok(text) = app.cfg.to_toml() {
+            if let Err(err) = app.transport.write_config(&text) {
+                eprintln!("musshic: could not save config: {err:#}");
+            }
+        }
+    }
+    save_durations(&app.durations);
+    result
+}
+
+fn load_server_config(transport: &Transport) -> Result<ServerConfig> {
+    let text = transport.read_config()?;
+    match text {
+        Some(text) => match ServerConfig::from_toml(&text) {
+            Ok(cfg) => Ok(cfg),
+            Err(err) => {
+                eprintln!("musshic: warning: {err:#}; using defaults");
+                Ok(default_config())
+            }
+        },
+        None => {
+            let cfg = default_config();
+            transport.write_config(&cfg.to_toml()?)?;
+            Ok(cfg)
+        }
+    }
+}
+
+pub fn default_config() -> ServerConfig {
+    ServerConfig {
+        version: 2,
+        library: config::LibraryConfig::default(),
+        ui: UiConfig::default(),
+        playback: PlaybackConfig::default(),
+    }
+}
+
+fn load_durations() -> HashMap<String, f64> {
+    let mut map = HashMap::new();
+    let path = match config::durations_path() {
+        Ok(path) => path,
+        Err(_) => return map,
+    };
+    if let Ok(text) = fs::read_to_string(path) {
+        for line in text.lines() {
+            if let Some((path, value)) = line.rsplit_once('\t') {
+                if let Ok(seconds) = value.parse::<f64>() {
+                    map.insert(path.to_string(), seconds);
+                }
+            }
+        }
+    }
+    map
+}
+
+fn save_durations(durations: &HashMap<String, f64>) {
+    let path = match config::durations_path() {
+        Ok(path) => path,
+        Err(_) => return,
+    };
+    if config::ensure_parent(&path).is_err() {
+        return;
+    }
+    let mut lines: Vec<String> = durations
+        .iter()
+        .map(|(path, seconds)| format!("{path}\t{seconds:.3}"))
+        .collect();
+    lines.sort();
+    let _ = fs::write(path, lines.join("\n"));
+}
+
+impl App {
+    fn new(
+        transport: Transport,
+        cfg: ServerConfig,
+        theme: Theme,
+        output: Option<Output>,
+        durations: HashMap<String, f64>,
+        remote_compat: RemoteCompat,
+    ) -> Self {
+        let volume = cfg.playback.volume;
+        if let Some(output) = &output {
+            output.set_volume(volume);
+        }
+        let (list_tx, list_rx) = mpsc::channel();
+        let (probe_tx, probe_rx) = mpsc::channel();
+        let (remote_tx, remote_rx) = mpsc::channel();
+        let visualizer = cfg.ui.visualizer != "off";
+        Self {
+            transport,
+            cfg,
+            config_dirty: false,
+            theme,
+            browser: Browser {
+                cwd: String::new(),
+                root: String::new(),
+                root_name: String::new(),
+                entries: Vec::new(),
+                selected: 0,
+                loading: false,
+            },
+            queue: Vec::new(),
+            current: None,
+            queue_selected: 0,
+            output,
+            remote_compat,
+            remote_checking: false,
+            remote_tx,
+            remote_rx,
+            pending_switch: None,
+            remote_levels: Vec::new(),
+            remote_peaks: Vec::new(),
+            spectrum: Spectrum::new(64),
+            visualizer,
+            volume,
+            focus: Focus::Browser,
+            status: None,
+            popup: None,
+            playlists: Vec::new(),
+            loaded_playlist: None,
+            durations,
+            should_quit: false,
+            list_tx,
+            list_rx,
+            list_gen: 0,
+            probe_tx,
+            probe_rx,
+            last_device_error: None,
+        }
+    }
+
+    fn run(&mut self, terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
+        while !self.should_quit {
+            self.tick();
+            terminal.draw(|frame| self.draw(frame))?;
+            if event::poll(Duration::from_millis(50))? {
+                if let Event::Key(key) = event::read()? {
+                    if key.kind == KeyEventKind::Press {
+                        self.on_key(key);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn tick(&mut self) {
+        while let Ok((generation, path, result)) = self.list_rx.try_recv() {
+            if generation == self.list_gen {
+                self.apply_listing(path, result);
+            }
+        }
+        while let Ok((path, duration)) = self.probe_rx.try_recv() {
+            if let Some(seconds) = duration {
+                let key = self.duration_key(&path);
+                self.durations.insert(key, seconds);
+            }
+        }
+
+        while let Ok(result) = self.remote_rx.try_recv() {
+            self.remote_checking = false;
+            match result {
+                Ok(activation) => {
+                    self.remote_compat = activation.compat;
+                    let index = self.pending_switch.take().flatten().or(self.current);
+                    let position = self
+                        .output
+                        .as_ref()
+                        .map(|output| output.position_secs())
+                        .unwrap_or(0.0);
+                    self.output = Some(Output::Remote(activation.session));
+                    self.remote_levels.clear();
+                    self.remote_peaks.clear();
+                    self.set_status(format!(
+                        "remote playback on {}",
+                        self.transport.label
+                    ));
+                    if let Some(index) = index {
+                        if index < self.queue.len() {
+                            self.play_index(index, position);
+                        }
+                    }
+                }
+                Err(err) => {
+                    self.pending_switch = None;
+                    self.remote_compat =
+                        RemoteCompat::incompatible(vec![err.clone()]);
+                    self.set_error(format!("Not compatible for remote play: {err}"));
+                }
+            }
+        }
+
+        let mut events = Vec::new();
+        let mut device_error = None;
+        let mut snapshot = Vec::new();
+        let mut remote_source = None;
+        let mut active = false;
+        let mut remote_output = false;
+        if let Some(output) = &self.output {
+            while let Some(event) = output.poll() {
+                events.push(event);
+            }
+            device_error = output.device_error();
+            active = output.is_active();
+            remote_output = output.is_remote();
+            if remote_output {
+                remote_source = output.remote_bars();
+            } else {
+                snapshot = output.local_snapshot();
+            }
+        }
+
+        if let Some(err) = device_error {
+            if self.last_device_error.as_deref() != Some(err.as_str()) {
+                self.last_device_error = Some(err.clone());
+                self.set_error(err);
+            }
+        }
+
+        if let Some((bars, peaks)) = remote_source {
+            self.remote_levels = bars;
+            self.remote_peaks = peaks;
+        } else if remote_output {
+            self.remote_levels.clear();
+            self.remote_peaks.clear();
+        } else if active {
+            self.spectrum.update(&snapshot);
+            self.spectrum.decay_peaks();
+        } else {
+            self.spectrum.decay();
+            self.spectrum.decay_peaks();
+        }
+
+        for event in events {
+            match event {
+                PlayerEvent::Ended => self.next_track(true),
+                PlayerEvent::Error(err) => self.set_error(err),
+                PlayerEvent::Ready => {}
+            }
+        }
+    }
+
+    fn request_listing(&mut self, path: String) {
+        if !self.browser.has_root() {
+            return;
+        }
+        if !self.path_within_root(&path) {
+            self.set_error("refusing to list outside the resource");
+            return;
+        }
+        self.list_gen = self.list_gen.wrapping_add(1);
+        let generation = self.list_gen;
+        self.browser.loading = true;
+        let tx = self.list_tx.clone();
+        let transport = self.transport.clone();
+        thread::spawn(move || {
+            let result = transport.list_dir(&path).map_err(|err| format!("{err:#}"));
+            let _ = tx.send((generation, path, result));
+        });
+    }
+
+    fn path_within_root(&self, path: &str) -> bool {
+        if !self.browser.has_root() {
+            return false;
+        }
+        let root = self.browser.root.trim_end_matches('/');
+        if root.is_empty() {
+            return path.starts_with('/');
+        }
+        path == root || path.starts_with(&format!("{root}/"))
+    }
+
+    fn open_resource(&mut self, index: usize) {
+        let resource = match self.cfg.library.resources.get(index) {
+            Some(resource) => resource.clone(),
+            None => return,
+        };
+        let path = self.transport.expand(&resource.path);
+        match self.transport.canonical_dir(&path) {
+            Ok(real) => {
+                self.browser.root = real.clone();
+                self.browser.root_name = resource.name.clone();
+                self.browser.cwd = real.clone();
+                self.browser.entries.clear();
+                self.browser.selected = 0;
+                self.browser.loading = true;
+                self.popup = None;
+                self.focus = Focus::Browser;
+                self.request_listing(real);
+            }
+            Err(err) => self.set_error(format!("{err:#}")),
+        }
+    }
+
+    fn enter_dir(&mut self, path: String) {
+        match self.transport.canonical_dir(&path) {
+            Ok(real) => {
+                let root = self.browser.root.trim_end_matches('/').to_string();
+                if real != root && !real.starts_with(&format!("{root}/")) {
+                    self.set_error("that directory is outside the resource");
+                    return;
+                }
+                self.browser.cwd = real.clone();
+                self.request_listing(real);
+            }
+            Err(err) => self.set_error(format!("{err:#}")),
+        }
+    }
+
+    fn reload(&mut self) {
+        if !self.browser.has_root() {
+            return;
+        }
+        let cwd = self.browser.cwd.clone();
+        self.request_listing(cwd);
+    }
+
+    fn apply_listing(&mut self, path: String, result: Result<Vec<Entry>, String>) {
+        self.browser.loading = false;
+        match result {
+            Ok(mut entries) => {
+                entries.retain(|entry| entry.is_dir || playlist::is_audio(&entry.name));
+                entries.sort_by(|a, b| {
+                    b.is_dir
+                        .cmp(&a.is_dir)
+                        .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+                });
+                if path != self.browser.root {
+                    entries.insert(
+                        0,
+                        Entry {
+                            name: "..".into(),
+                            is_dir: true,
+                            size: 0,
+                            mtime: 0,
+                            path: parent_path(&path),
+                        },
+                    );
+                }
+                self.browser.cwd = path;
+                self.browser.entries = entries;
+                self.browser.selected = if self
+                    .browser
+                    .entries
+                    .first()
+                    .map(|entry| entry.name == "..")
+                    .unwrap_or(false)
+                {
+                    1.min(self.browser.entries.len() - 1)
+                } else {
+                    0
+                };
+            }
+            Err(err) => self.set_error(err),
+        }
+    }
+
+    fn on_key(&mut self, key: KeyEvent) {
+        if key.modifiers.contains(KeyModifiers::CONTROL)
+            && matches!(key.code, KeyCode::Char('c'))
+        {
+            self.should_quit = true;
+            return;
+        }
+        if self.popup.is_some() {
+            self.on_popup_key(key);
+            return;
+        }
+
+        match key.code {
+            KeyCode::Char('q') => self.should_quit = true,
+            KeyCode::Esc => self.status = None,
+            KeyCode::Tab => {
+                self.focus = match self.focus {
+                    Focus::Browser => Focus::Queue,
+                    Focus::Queue => Focus::Browser,
+                }
+            }
+            KeyCode::Char('j') | KeyCode::Down => self.move_selection(1),
+            KeyCode::Char('k') | KeyCode::Up => self.move_selection(-1),
+            KeyCode::Char('g') => self.select_edge(false),
+            KeyCode::Char('G') => self.select_edge(true),
+            KeyCode::Enter | KeyCode::Char('l') => self.activate(),
+            KeyCode::Backspace | KeyCode::Char('\u{7f}') | KeyCode::Char('h') => self.go_up(),
+            KeyCode::Char(' ') => self.toggle_pause(),
+            KeyCode::Right => self.seek_by(5.0),
+            KeyCode::Left => self.seek_by(-5.0),
+            KeyCode::Char('n') | KeyCode::Char('.') => self.next_track(false),
+            KeyCode::Char('p') | KeyCode::Char(',') => self.previous_track(),
+            KeyCode::Char('+') | KeyCode::Char('=') => self.change_volume(0.05),
+            KeyCode::Char('-') | KeyCode::Char('_') => self.change_volume(-0.05),
+            KeyCode::Char('a') => self.add_selected(),
+            KeyCode::Char('d') => self.remove_selected_from_queue(),
+            KeyCode::Char('c') => {
+                self.queue.clear();
+                self.current = None;
+                self.queue_selected = 0;
+                if let Some(output) = &self.output {
+                    output.stop();
+                }
+                self.set_status("queue cleared");
+            }
+            KeyCode::Char('r') => self.reload(),
+            KeyCode::Char('m') => self.open_menu(),
+            KeyCode::Char('v') => {
+                self.visualizer = !self.visualizer;
+                self.cfg.ui.visualizer = if self.visualizer {
+                    "bars".into()
+                } else {
+                    "off".into()
+                };
+                self.config_dirty = true;
+                self.set_status(if self.visualizer {
+                    "visualizer on"
+                } else {
+                    "visualizer off"
+                });
+            }
+            KeyCode::Char('P') => self.open_playlists(),
+            KeyCode::Char('R') => self.open_resources(),
+            KeyCode::Char('s') => self.save_current_playlist(),
+            KeyCode::Char('S') => {
+                self.popup = Some(Popup::SaveAs {
+                    input: String::new(),
+                })
+            }
+            KeyCode::Char('?') => self.popup = Some(Popup::Help),
+            _ => {}
+        }
+    }
+
+    fn on_popup_key(&mut self, key: KeyEvent) {
+        let popup = match self.popup.take() {
+            Some(popup) => popup,
+            None => return,
+        };
+        match popup {
+            Popup::Menu { mut selected } => match key.code {
+                KeyCode::Esc | KeyCode::Char('m') | KeyCode::Char('q') => {}
+                KeyCode::Char('j') | KeyCode::Down => {
+                    let count = self.menu_entries().len();
+                    if count > 0 {
+                        selected = (selected + 1).min(count - 1);
+                    }
+                    self.popup = Some(Popup::Menu { selected });
+                }
+                KeyCode::Char('k') | KeyCode::Up => {
+                    selected = selected.saturating_sub(1);
+                    self.popup = Some(Popup::Menu { selected });
+                }
+                KeyCode::Char('g') => {
+                    self.popup = Some(Popup::Menu { selected: 0 });
+                }
+                KeyCode::Char('G') => {
+                    let selected = self.menu_entries().len().saturating_sub(1);
+                    self.popup = Some(Popup::Menu { selected });
+                }
+                KeyCode::Enter => {
+                    let entries = self.menu_entries();
+                    if let Some(entry) = entries.get(selected) {
+                        if !entry.enabled {
+                            let mut message = entry.hint.clone();
+                            if entry.action == MenuAction::ToggleRemote {
+                                if !self.remote_compat.details.is_empty() {
+                                    message = format!(
+                                        "Not compatible for remote play: {}",
+                                        self.remote_compat.details.join("; ")
+                                    );
+                                }
+                            }
+                            self.set_error(message);
+                            self.popup = Some(Popup::Menu { selected });
+                        } else {
+                            match entry.action {
+                                MenuAction::ToggleRemote => {
+                                    self.popup = None;
+                                    self.toggle_remote();
+                                }
+                                MenuAction::Resources => self.open_resources(),
+                                MenuAction::Playlists => self.open_playlists(),
+                                MenuAction::Help => self.popup = Some(Popup::Help),
+                                MenuAction::Quit => self.should_quit = true,
+                            }
+                        }
+                    }
+                }
+                _ => self.popup = Some(Popup::Menu { selected }),
+            },
+            Popup::Playlists { mut selected } => match key.code {
+                KeyCode::Esc | KeyCode::Char('q') => {}
+                KeyCode::Char('j') | KeyCode::Down => {
+                    if !self.playlists.is_empty() {
+                        selected = (selected + 1).min(self.playlists.len() - 1);
+                    }
+                    self.popup = Some(Popup::Playlists { selected });
+                }
+                KeyCode::Char('k') | KeyCode::Up => {
+                    selected = selected.saturating_sub(1);
+                    self.popup = Some(Popup::Playlists { selected });
+                }
+                KeyCode::Enter => {
+                    if let Some(name) = self.playlists.get(selected).cloned() {
+                        self.load_playlist(&name);
+                    }
+                }
+                _ => self.popup = Some(Popup::Playlists { selected }),
+            },
+            Popup::Resources { mut selected } => match key.code {
+                KeyCode::Esc | KeyCode::Char('q') => {}
+                KeyCode::Char('j') | KeyCode::Down => {
+                    if !self.cfg.library.resources.is_empty() {
+                        selected = (selected + 1).min(self.cfg.library.resources.len() - 1);
+                    }
+                    self.popup = Some(Popup::Resources { selected });
+                }
+                KeyCode::Char('k') | KeyCode::Up => {
+                    selected = selected.saturating_sub(1);
+                    self.popup = Some(Popup::Resources { selected });
+                }
+                KeyCode::Char('g') => {
+                    self.popup = Some(Popup::Resources { selected: 0 });
+                }
+                KeyCode::Char('G') => {
+                    let selected = self.cfg.library.resources.len().saturating_sub(1);
+                    self.popup = Some(Popup::Resources { selected });
+                }
+                KeyCode::Enter => {
+                    if selected < self.cfg.library.resources.len() {
+                        self.open_resource(selected);
+                    } else {
+                        self.popup = Some(Popup::Resources { selected });
+                    }
+                }
+                KeyCode::Char('D') => {
+                    if let Some(resource) = self.cfg.library.resources.get(selected).cloned() {
+                        self.cfg.library.default = Some(resource.name.clone());
+                        self.persist_config();
+                        self.set_status(format!("{} is now the default resource", resource.name));
+                    }
+                    self.popup = Some(Popup::Resources { selected });
+                }
+                KeyCode::Char('a') => {
+                    if self.browser.has_root() {
+                        let path = self.browser.cwd.clone();
+                        let name = path
+                            .rsplit('/')
+                            .find(|part| !part.is_empty())
+                            .unwrap_or("music")
+                            .to_string();
+                        self.popup = Some(Popup::AddResource {
+                            name,
+                            path,
+                            field: AddField::Name,
+                        });
+                    } else {
+                        self.set_status("nothing to add yet — press n to enter a path");
+                        self.popup = Some(Popup::Resources { selected });
+                    }
+                }
+                KeyCode::Char('n') => {
+                    self.popup = Some(Popup::AddResource {
+                        name: String::new(),
+                        path: String::new(),
+                        field: AddField::Name,
+                    });
+                }
+                KeyCode::Char('d') | KeyCode::Char('x') => {
+                    if selected < self.cfg.library.resources.len() {
+                        self.remove_resource(selected);
+                    }
+                    let selected =
+                        selected.min(self.cfg.library.resources.len().saturating_sub(1));
+                    self.popup = Some(Popup::Resources { selected });
+                }
+                _ => self.popup = Some(Popup::Resources { selected }),
+            },
+            Popup::AddResource {
+                mut name,
+                mut path,
+                mut field,
+            } => match key.code {
+                KeyCode::Esc => {}
+                KeyCode::Tab => {
+                    match field {
+                        AddField::Name => {
+                            field = AddField::Path;
+                            self.popup = Some(Popup::AddResource { name, path, field });
+                        }
+                        AddField::Path => {
+                            self.popup = Some(Popup::AddResource { name, path, field });
+                            self.tab_complete_path();
+                        }
+                    }
+                }
+                KeyCode::BackTab => {
+                    field = AddField::Name;
+                    self.popup = Some(Popup::AddResource { name, path, field });
+                }
+                KeyCode::Enter => {
+                    let trimmed_name = name.trim().to_string();
+                    let trimmed_path = path.trim().to_string();
+                    if trimmed_name.is_empty() {
+                        field = AddField::Name;
+                        self.popup = Some(Popup::AddResource { name, path, field });
+                    } else if trimmed_path.is_empty() {
+                        field = AddField::Path;
+                        self.popup = Some(Popup::AddResource { name, path, field });
+                    } else if !self.add_resource(&trimmed_name, &trimmed_path) {
+                        self.popup = Some(Popup::AddResource { name, path, field });
+                    }
+                }
+                KeyCode::Backspace | KeyCode::Char('\u{7f}') => {
+                    match field {
+                        AddField::Name => {
+                            name.pop();
+                        }
+                        AddField::Path => {
+                            path.pop();
+                        }
+                    }
+                    self.popup = Some(Popup::AddResource { name, path, field });
+                }
+                KeyCode::Char(c) if !c.is_control() => {
+                    match field {
+                        AddField::Name => name.push(c),
+                        AddField::Path => path.push(c),
+                    }
+                    self.popup = Some(Popup::AddResource { name, path, field });
+                }
+                _ => self.popup = Some(Popup::AddResource { name, path, field }),
+            },
+            Popup::SaveAs { mut input } => match key.code {
+                KeyCode::Esc => {}
+                KeyCode::Enter => {
+                    let name = input.trim().to_string();
+                    if name.is_empty() {
+                        self.popup = Some(Popup::SaveAs { input });
+                    } else {
+                        self.save_playlist(&name);
+                    }
+                }
+                KeyCode::Backspace | KeyCode::Char('\u{7f}') => {
+                    input.pop();
+                    self.popup = Some(Popup::SaveAs { input });
+                }
+                KeyCode::Char(c) if !c.is_control() => {
+                    input.push(c);
+                    self.popup = Some(Popup::SaveAs { input });
+                }
+                _ => self.popup = Some(Popup::SaveAs { input }),
+            },
+            Popup::Help => {
+                if !matches!(key.code, KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('?')) {
+                    self.popup = Some(Popup::Help);
+                }
+            }
+        }
+    }
+
+    fn move_selection(&mut self, delta: isize) {
+        match self.focus {
+            Focus::Browser => {
+                if !self.browser.entries.is_empty() {
+                    let max = self.browser.entries.len() as isize - 1;
+                    self.browser.selected =
+                        (self.browser.selected as isize + delta).clamp(0, max) as usize;
+                }
+            }
+            Focus::Queue => {
+                if !self.queue.is_empty() {
+                    let max = self.queue.len() as isize - 1;
+                    self.queue_selected =
+                        (self.queue_selected as isize + delta).clamp(0, max) as usize;
+                }
+            }
+        }
+    }
+
+    fn select_edge(&mut self, end: bool) {
+        match self.focus {
+            Focus::Browser => {
+                if !self.browser.entries.is_empty() {
+                    self.browser.selected = if end {
+                        self.browser.entries.len() - 1
+                    } else {
+                        0
+                    };
+                }
+            }
+            Focus::Queue => {
+                if !self.queue.is_empty() {
+                    self.queue_selected = if end { self.queue.len() - 1 } else { 0 };
+                }
+            }
+        }
+    }
+
+    fn activate(&mut self) {
+        match self.focus {
+            Focus::Browser => {
+                let entry = match self.browser.entries.get(self.browser.selected) {
+                    Some(entry) => entry.clone(),
+                    None => return,
+                };
+                if entry.is_dir {
+                    self.focus = Focus::Browser;
+                    if entry.name == ".." {
+                        self.go_up();
+                    } else {
+                        self.enter_dir(entry.path);
+                    }
+                } else {
+                    self.play_from_browser(&entry.path);
+                }
+            }
+            Focus::Queue => {
+                if self.queue_selected < self.queue.len() {
+                    self.play_index(self.queue_selected, 0.0);
+                }
+            }
+        }
+    }
+
+    fn go_up(&mut self) {
+        if self.focus != Focus::Browser || !self.browser.has_root() {
+            return;
+        }
+        if self.browser.cwd == self.browser.root {
+            self.set_status("already at the resource root");
+            return;
+        }
+        let parent = parent_path(&self.browser.cwd);
+        if !self.path_within_root(&parent) {
+            self.set_status("already at the resource root");
+            return;
+        }
+        self.request_listing(parent);
+    }
+
+    fn play_from_browser(&mut self, path: &str) {
+        let files: Vec<Entry> = self
+            .browser
+            .entries
+            .iter()
+            .filter(|entry| !entry.is_dir && playlist::is_audio(&entry.path))
+            .cloned()
+            .collect();
+        let start = files
+            .iter()
+            .position(|entry| entry.path == path)
+            .unwrap_or(0);
+        self.queue = files
+            .into_iter()
+            .map(|entry| Track::new(entry.path))
+            .collect();
+        self.current = None;
+        self.play_index(start, 0.0);
+        self.focus = Focus::Queue;
+    }
+
+    fn add_selected(&mut self) {
+        if self.focus != Focus::Browser {
+            self.set_status("select a file in the browser to add it");
+            return;
+        }
+        if let Some(entry) = self.browser.entries.get(self.browser.selected) {
+            if entry.is_dir {
+                self.set_status("directories cannot be added directly");
+                return;
+            }
+            let track = Track::new(entry.path.clone());
+            self.queue.push(track);
+            self.queue_selected = self.queue.len() - 1;
+            self.set_status(format!("added 1 track (queue: {})", self.queue.len()));
+        }
+    }
+
+    fn remove_selected_from_queue(&mut self) {
+        if self.focus != Focus::Queue {
+            return;
+        }
+        let index = self.queue_selected;
+        if index >= self.queue.len() {
+            return;
+        }
+        let was_playing = self.current == Some(index);
+        self.queue.remove(index);
+        if self.queue.is_empty() {
+            self.current = None;
+            self.queue_selected = 0;
+            if let Some(output) = &self.output {
+                output.stop();
+            }
+        } else {
+            if let Some(current) = self.current {
+                if was_playing {
+                    self.current = Some(index.min(self.queue.len() - 1));
+                    if let Some(output) = &self.output {
+                        output.stop();
+                    }
+                } else if index < current {
+                    self.current = Some(current - 1);
+                }
+            }
+            self.queue_selected = index.min(self.queue.len() - 1);
+        }
+        self.set_status("removed track from queue");
+    }
+
+    fn play_index(&mut self, index: usize, seek: f64) {
+        let track = match self.queue.get(index) {
+            Some(track) => track.clone(),
+            None => return,
+        };
+        self.current = Some(index);
+        self.queue_selected = index;
+        self.focus = Focus::Queue;
+        self.status = None;
+
+        if !self.durations.contains_key(&self.duration_key(&track.path)) {
+            let tx = self.probe_tx.clone();
+            let transport = self.transport.clone();
+            let path = track.path.clone();
+            thread::spawn(move || {
+                let duration = transport.probe_duration(&path).ok();
+                let _ = tx.send((path, duration));
+            });
+        }
+
+        match &self.output {
+            Some(output) => {
+                output.set_volume(self.volume);
+                if let Err(err) = output.load(&self.transport, &track.path, seek) {
+                    self.set_error(format!("{err:#}"));
+                }
+            }
+            None => self.set_error("no audio output device is available"),
+        }
+    }
+
+    fn next_track(&mut self, automatic: bool) {
+        if self.queue.is_empty() {
+            return;
+        }
+        let index = match self.current {
+            Some(index) if index + 1 < self.queue.len() => index + 1,
+            _ => {
+                if automatic {
+                    self.set_status("end of queue");
+                    return;
+                }
+                0
+            }
+        };
+        self.play_index(index, 0.0);
+    }
+
+    fn previous_track(&mut self) {
+        if self.queue.is_empty() {
+            return;
+        }
+        let position = self
+            .output
+            .as_ref()
+            .map(|output| output.position_secs())
+            .unwrap_or(0.0);
+        let index = match self.current {
+            Some(index) if position > 3.0 || index == 0 => index,
+            Some(index) => index - 1,
+            None => 0,
+        };
+        self.play_index(index, 0.0);
+    }
+
+    fn toggle_pause(&mut self) {
+        if let Some(output) = &self.output {
+            output.toggle_pause();
+            let paused = output.is_paused();
+            self.set_status(if paused { "paused" } else { "playing" });
+        } else {
+            self.set_error("no audio output device is available");
+        }
+    }
+
+    fn seek_by(&mut self, delta: f64) {
+        if self.current.is_none() {
+            return;
+        }
+        let current = self
+            .output
+            .as_ref()
+            .map(|output| output.position_secs())
+            .unwrap_or(0.0);
+        let mut target = (current + delta).max(0.0);
+        if let Some(duration) = self.duration() {
+            target = target.min((duration - 0.5).max(0.0));
+        }
+        if let Some(index) = self.current {
+            self.play_index(index, target);
+            self.set_status(format!("seek {}", format_time(target)));
+        }
+    }
+
+    fn change_volume(&mut self, delta: f32) {
+        self.volume = (self.volume + delta).clamp(0.0, 1.5);
+        if let Some(output) = &self.output {
+            output.set_volume(self.volume);
+        }
+        self.cfg.playback.volume = self.volume;
+        self.config_dirty = true;
+        self.set_status(format!("volume {:.0}%", self.volume * 100.0));
+    }
+
+    fn open_playlists(&mut self) {
+        match self.transport.list_playlists() {
+            Ok(playlists) => {
+                self.playlists = playlists;
+                self.popup = Some(Popup::Playlists { selected: 0 });
+            }
+            Err(err) => self.set_error(format!("{err:#}")),
+        }
+    }
+
+    fn open_resources(&mut self) {
+        self.popup = Some(Popup::Resources { selected: 0 });
+    }
+
+    fn open_menu(&mut self) {
+        self.popup = Some(Popup::Menu { selected: 0 });
+    }
+
+    fn menu_entries(&self) -> Vec<MenuEntry> {
+        let mut entries = Vec::new();
+        if self.transport.is_remote() {
+            let remote_active = self
+                .output
+                .as_ref()
+                .map(|output| output.is_remote())
+                .unwrap_or(false);
+            if remote_active {
+                entries.push(MenuEntry {
+                    label: "Play on this machine".into(),
+                    hint: "switch output back to the local device".into(),
+                    enabled: true,
+                    action: MenuAction::ToggleRemote,
+                });
+            } else {
+                let (enabled, hint) = if self.remote_checking {
+                    (false, "checking remote audio…".to_string())
+                } else {
+                    match self.remote_compat.state {
+                        CompatState::Compatible => (
+                            true,
+                            format!("play on {}'s speakers", self.transport.label),
+                        ),
+                        CompatState::Incompatible => {
+                            (false, "Not compatible for remote play".to_string())
+                        }
+                        CompatState::Unknown => {
+                            (true, "check and play on the server".to_string())
+                        }
+                    }
+                };
+                entries.push(MenuEntry {
+                    label: "Remote play".into(),
+                    hint,
+                    enabled,
+                    action: MenuAction::ToggleRemote,
+                });
+            }
+        }
+        entries.push(MenuEntry {
+            label: "Resources".into(),
+            hint: "add, open or remove music folders".into(),
+            enabled: true,
+            action: MenuAction::Resources,
+        });
+        entries.push(MenuEntry {
+            label: "Playlists".into(),
+            hint: "load a playlist from the server".into(),
+            enabled: true,
+            action: MenuAction::Playlists,
+        });
+        entries.push(MenuEntry {
+            label: "Help".into(),
+            hint: "keys and concepts".into(),
+            enabled: true,
+            action: MenuAction::Help,
+        });
+        entries.push(MenuEntry {
+            label: "Quit".into(),
+            hint: "stop playback and exit".into(),
+            enabled: true,
+            action: MenuAction::Quit,
+        });
+        entries
+    }
+
+    fn toggle_remote(&mut self) {
+        let remote_active = self
+            .output
+            .as_ref()
+            .map(|output| output.is_remote())
+            .unwrap_or(false);
+        if remote_active {
+            self.switch_to_local();
+        } else {
+            self.start_remote_activation();
+        }
+    }
+
+    fn start_remote_activation(&mut self) {
+        if self.remote_checking {
+            return;
+        }
+        self.remote_checking = true;
+        self.pending_switch = Some(self.current);
+        let tx = self.remote_tx.clone();
+        let transport = self.transport.clone();
+        let label = self.transport.label.clone();
+        self.set_status(format!("checking remote playback on {label}…"));
+        thread::spawn(move || {
+            let result = remote::activate(&transport).map_err(|err| format!("{err:#}"));
+            let _ = tx.send(result);
+        });
+    }
+
+    fn switch_to_local(&mut self) {
+        let index = self.current;
+        let position = self
+            .output
+            .as_ref()
+            .map(|output| output.position_secs())
+            .unwrap_or(0.0);
+        match Player::new(self.volume) {
+            Ok(player) => {
+                self.output = Some(Output::Local(player));
+                self.remote_levels.clear();
+                self.remote_peaks.clear();
+                if let Some(index) = index {
+                    if index < self.queue.len() {
+                        self.play_index(index, position);
+                    }
+                }
+                self.set_status("playing locally");
+            }
+            Err(err) => self.set_error(format!("local audio unavailable: {err:#}")),
+        }
+    }
+
+    fn add_resource(&mut self, raw_name: &str, raw_path: &str) -> bool {        let name = raw_name.trim();
+        if name.is_empty() {
+            self.set_error("resource needs a name");
+            return false;
+        }
+        if name.chars().count() > 60 || name.chars().any(|c| c.is_control()) {
+            self.set_error("resource name must be 1–60 printable characters");
+            return false;
+        }
+        if self
+            .cfg
+            .library
+            .resources
+            .iter()
+            .any(|resource| resource.name.eq_ignore_ascii_case(name))
+        {
+            self.set_error(format!("a resource named {name:?} already exists"));
+            return false;
+        }
+
+        let path = config::normalize_path(&self.transport.expand(raw_path));
+        if path.is_empty() {
+            self.set_error("resource path is empty");
+            return false;
+        }
+        match self.transport.path_kind(&path) {
+            Ok(PathKind::Dir) => {}
+            Ok(PathKind::File) => {
+                self.set_error(format!("not a directory: {path}"));
+                return false;
+            }
+            Ok(PathKind::Missing) => {
+                let hint = self
+                    .closest_existing_dir(&path)
+                    .map(|existing| format!(" — closest existing folder: {existing}"))
+                    .unwrap_or_default();
+                let local_tip = if self.transport.is_remote() {
+                    ""
+                } else {
+                    " (if the folder is on a remote host, start musshic with --host NAME)"
+                };
+                self.set_error(format!(
+                    "not found on {}: {path}{hint}{local_tip}",
+                    self.transport.label
+                ));
+                return false;
+            }
+            Err(err) => {
+                self.set_error(format!("{err:#}"));
+                return false;
+            }
+        }
+
+        let transport = self.transport.clone();
+        let duplicate_path = self.cfg.library.resources.iter().any(|resource| {
+            config::normalize_path(&transport.expand(&resource.path)) == path
+        });
+        if duplicate_path {
+            self.set_error(format!("that folder is already a resource: {path}"));
+            return false;
+        }
+
+        self.cfg.library.resources.push(ResourceConfig {
+            name: name.to_string(),
+            path: path.clone(),
+        });
+        self.cfg.library.default = Some(name.to_string());
+        self.cfg.library.repair_default();
+        self.persist_config();
+
+        let index = self.cfg.library.resources.len() - 1;
+        self.open_resource(index);
+        self.set_status(format!("added {name} · {path}"));
+        true
+    }
+
+    /// Tab completion for the resource path field. Completes directories only,
+    /// since a resource must be a directory. The result is always absolute.
+    fn tab_complete_path(&mut self) {
+        let (name, path) = match &self.popup {
+            Some(Popup::AddResource { name, path, .. }) => (name.clone(), path.clone()),
+            _ => return,
+        };
+        let (completion, message) = self.path_completion(&path);
+        let new_path = completion.unwrap_or(path);
+        self.popup = Some(Popup::AddResource {
+            name,
+            path: new_path,
+            field: AddField::Path,
+        });
+        if let Some(message) = message {
+            self.set_status(message);
+        }
+    }
+
+    fn path_completion(&self, input: &str) -> (Option<String>, Option<String>) {
+        let expanded = self.transport.expand(input);
+        let (dir, prefix) = split_path(&expanded);
+        let entries = match self.transport.list_dir(&dir) {
+            Ok(entries) => entries,
+            Err(err) => return (None, Some(format!("completion failed: {err:#}"))),
+        };
+
+        let prefix_lower = prefix.to_lowercase();
+        let mut names: Vec<String> = entries
+            .into_iter()
+            .filter(|entry| entry.is_dir && entry.name.to_lowercase().starts_with(&prefix_lower))
+            .map(|entry| entry.name)
+            .collect();
+        names.sort();
+        names.dedup();
+
+        if names.is_empty() {
+            return (None, Some("no matching folders".into()));
+        }
+        if names.len() == 1 {
+            let completed = join_path(&dir, &names[0]);
+            return (Some(format!("{completed}/")), None);
+        }
+
+        let common = longest_common_prefix(&names);
+        let preview: Vec<String> = names.iter().take(6).cloned().collect();
+        let mut message = format!("{} matches: {}", names.len(), preview.join(", "));
+        if names.len() > preview.len() {
+            message.push_str(&format!(", +{} more", names.len() - preview.len()));
+        }
+
+        if common.chars().count() > prefix.chars().count() {
+            (Some(format!("{}/", join_path(&dir, &common))), Some(message))
+        } else {
+            (None, Some(message))
+        }
+    }
+
+    fn closest_existing_dir(&self, path: &str) -> Option<String> {        let mut current = config::normalize_path(path);
+        for _ in 0..64 {
+            if matches!(self.transport.path_kind(&current), Ok(PathKind::Dir)) {
+                return Some(current);
+            }
+            let parent = parent_path(&current);
+            if parent == current {
+                return None;
+            }
+            current = parent;
+        }
+        None
+    }
+
+    fn remove_resource(&mut self, index: usize) {
+        if index >= self.cfg.library.resources.len() {
+            return;
+        }
+        let removed = self.cfg.library.resources.remove(index);
+        self.cfg.library.repair_default();
+        self.persist_config();
+
+        if self.browser.has_root() && self.browser.root_name == removed.name {
+            match self.cfg.library.default_index() {
+                Some(next) => self.open_resource(next),
+                None => {
+                    self.browser.root.clear();
+                    self.browser.root_name.clear();
+                    self.browser.cwd.clear();
+                    self.browser.entries.clear();
+                    self.browser.selected = 0;
+                    self.browser.loading = false;
+                    self.current = None;
+                    self.queue.clear();
+                    self.queue_selected = 0;
+                    if let Some(output) = &self.output {
+                        output.stop();
+                    }
+                }
+            }
+        }
+        self.set_status(format!("removed resource {}", removed.name));
+    }
+
+    fn persist_config(&mut self) {
+        let result = self
+            .cfg
+            .to_toml()
+            .and_then(|text| self.transport.write_config(&text));
+        match result {
+            Ok(()) => self.config_dirty = false,
+            Err(err) => self.set_error(format!("could not save config: {err:#}")),
+        }
+    }
+
+    fn load_playlist(&mut self, name: &str) {
+        let result = self.transport.read_playlist(name);
+        match result {
+            Ok(text) => {
+                let paths = playlist::parse(&text);
+                self.queue = paths
+                    .into_iter()
+                    .map(|path| Track::new(self.transport.expand(&path)))
+                    .collect();
+                self.current = None;
+                self.queue_selected = 0;
+                self.loaded_playlist = Some(name.to_string());
+                if self.queue.is_empty() {
+                    self.set_status(format!("playlist {name} is empty"));
+                } else {
+                    let count = self.queue.len();
+                    self.play_index(0, 0.0);
+                    self.set_status(format!("loaded {name} ({count} tracks)"));
+                }
+            }
+            Err(err) => self.set_error(format!("{err:#}")),
+        }
+    }
+
+    fn save_current_playlist(&mut self) {
+        if let Some(name) = self.loaded_playlist.clone() {
+            self.save_playlist(&name);
+        } else if self.queue.is_empty() {
+            self.set_error("queue is empty");
+        } else {
+            self.popup = Some(Popup::SaveAs {
+                input: String::new(),
+            });
+        }
+    }
+
+    fn save_playlist(&mut self, name: &str) {
+        if self.queue.is_empty() {
+            self.set_error("queue is empty");
+            return;
+        }
+        let paths: Vec<String> = self.queue.iter().map(|track| track.path.clone()).collect();
+        let text = playlist::render(&paths);
+        match self.transport.write_playlist(name, &text) {
+            Ok(()) => {
+                self.loaded_playlist = Some(name.to_string());
+                self.playlists = self.transport.list_playlists().unwrap_or_default();
+                self.set_status(format!("saved playlist {name} ({} tracks)", paths.len()));
+            }
+            Err(err) => self.set_error(format!("{err:#}")),
+        }
+    }
+
+    fn duration_key(&self, path: &str) -> String {
+        format!("{}|{}", self.transport.label, path)
+    }
+
+    fn duration(&self) -> Option<f64> {
+        let path = self.current_track().map(|track| track.path.as_str())?;
+        let key = self.duration_key(path);
+        self.durations.get(&key).copied()
+    }
+
+    fn current_track(&self) -> Option<&Track> {
+        self.current.and_then(|index| self.queue.get(index))
+    }
+
+    fn set_status(&mut self, text: impl Into<String>) {
+        self.status = Some(Status {
+            text: text.into(),
+            error: false,
+        });
+    }
+
+    fn set_error(&mut self, text: impl Into<String>) {
+        self.status = Some(Status {
+            text: text.into(),
+            error: true,
+        });
+    }
+
+    fn draw(&mut self, frame: &mut Frame) {
+        let area = frame.area();
+        frame.render_widget(
+            Block::default().style(Style::default().bg(self.theme.bg).fg(self.theme.fg)),
+            area,
+        );
+
+        let spectrum_height = (area.height / 4).clamp(3, 9);
+        let layout = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints(vec![
+                Constraint::Length(1),
+                Constraint::Min(5),
+                Constraint::Length(spectrum_height),
+                Constraint::Length(1),
+                Constraint::Length(1),
+            ])
+            .split(area);
+
+        self.draw_header(frame, layout[0]);
+        let body = Layout::default()
+            .direction(Direction::Horizontal)
+            .constraints(vec![Constraint::Percentage(46), Constraint::Percentage(54)])
+            .split(layout[1]);
+        self.draw_browser(frame, body[0]);
+        self.draw_queue(frame, body[1]);
+        self.draw_spectrum(frame, layout[2]);
+        self.draw_progress(frame, layout[3]);
+        self.draw_footer(frame, layout[4]);
+
+        self.draw_popup(frame, area);
+    }
+
+    fn draw_header(&self, frame: &mut Frame, area: Rect) {
+        let mut spans = vec![
+            Span::styled(
+                " musshic ",
+                Style::default()
+                    .bg(self.theme.accent)
+                    .fg(self.theme.bg)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::raw(" "),
+            Span::styled(
+                format!("{} ", self.transport.label),
+                Style::default().fg(self.theme.dim),
+            ),
+        ];
+        if let Some(output) = &self.output {
+            if output.is_remote() {
+                spans.push(Span::styled(
+                    "remote ",
+                    Style::default().fg(self.theme.good),
+                ));
+            }
+        }
+        if let Some(track) = self.current_track() {
+            let (icon, color) = match self.output.as_ref() {
+                Some(output) if output.is_paused() => ("⏸ ", self.theme.warn),
+                Some(output) if output.is_active() => ("▶ ", self.theme.accent),
+                Some(_) => ("■ ", self.theme.dim),
+                None => ("✕ ", self.theme.error),
+            };
+            spans.push(Span::styled(
+                "│ ",
+                Style::default().fg(self.theme.border),
+            ));
+            spans.push(Span::styled(icon, Style::default().fg(color)));
+            spans.push(Span::styled(
+                track.title.clone(),
+                Style::default()
+                    .fg(self.theme.fg)
+                    .add_modifier(Modifier::BOLD),
+            ));
+        } else {
+            spans.push(Span::styled(
+                "│ nothing playing",
+                Style::default().fg(self.theme.dim),
+            ));
+        }
+        spans.push(Span::styled(
+            format!("   vol {:.0}%", self.volume * 100.0),
+            Style::default().fg(self.theme.dim),
+        ));
+        frame.render_widget(
+            Paragraph::new(Line::from(spans)).style(Style::default().bg(self.theme.bg)),
+            area,
+        );
+    }
+
+    fn draw_browser(&self, frame: &mut Frame, area: Rect) {
+        let focused = self.focus == Focus::Browser;
+        let border = if focused {
+            self.theme.accent
+        } else {
+            self.theme.border
+        };
+        let title = if self.browser.has_root() {
+            let relative = self
+                .browser
+                .cwd
+                .strip_prefix(&self.browser.root)
+                .unwrap_or("")
+                .trim_start_matches('/');
+            let display = if relative.is_empty() {
+                self.browser.root_name.clone()
+            } else {
+                format!(
+                    "{} / {}",
+                    self.browser.root_name,
+                    display_title(relative)
+                )
+            };
+            format!(
+                " {}{} ",
+                if self.browser.loading { "… " } else { "" },
+                short_path(&display, area.width.saturating_sub(6) as usize)
+            )
+        } else {
+            " no resource ".to_string()
+        };
+        let block = Block::default()
+            .borders(ratatui::widgets::Borders::ALL)
+            .border_style(Style::default().fg(border))
+            .title(Span::styled(
+                title,
+                Style::default().fg(if focused {
+                    self.theme.accent
+                } else {
+                    self.theme.dim
+                }),
+            ))
+            .style(Style::default().bg(self.theme.bg));
+
+        if self.browser.entries.is_empty() {
+            let message = if !self.browser.has_root() {
+                "no resources yet — press R"
+            } else if self.browser.loading {
+                "loading…"
+            } else {
+                "empty directory"
+            };
+            frame.render_widget(
+                Paragraph::new(message)
+                    .block(block)
+                    .style(Style::default().fg(self.theme.dim).bg(self.theme.bg)),
+                area,
+            );
+            return;
+        }
+
+        let items: Vec<ListItem> = self
+            .browser
+            .entries
+            .iter()
+            .map(|entry| {
+                if entry.is_dir {
+                    ListItem::new(Line::from(vec![
+                        Span::styled("▸ ", Style::default().fg(self.theme.dim)),
+                        Span::styled(
+                            format!("{}/", display_title(&entry.name)),
+                            Style::default().fg(self.theme.accent),
+                        ),
+                    ]))
+                } else {
+                    ListItem::new(Line::from(vec![
+                        Span::styled("♪ ", Style::default().fg(self.theme.dim)),
+                        Span::styled(
+                            display_title(&entry.name),
+                            Style::default().fg(self.theme.fg),
+                        ),
+                    ]))
+                }
+            })
+            .collect();
+
+        let list = List::new(items)
+            .block(block)
+            .highlight_style(
+                Style::default()
+                    .bg(self.theme.selection)
+                    .fg(self.theme.fg)
+                    .add_modifier(Modifier::BOLD),
+            )
+            .highlight_symbol(" ");
+        let mut state = ListState::default();
+        state.select(Some(self.browser.selected));
+        frame.render_stateful_widget(list, area, &mut state);
+    }
+
+    fn draw_queue(&self, frame: &mut Frame, area: Rect) {
+        let focused = self.focus == Focus::Queue;
+        let border = if focused {
+            self.theme.accent
+        } else {
+            self.theme.border
+        };
+        let title = match &self.loaded_playlist {
+            Some(name) => format!(" queue · {name} ({}) ", self.queue.len()),
+            None => format!(" queue ({}) ", self.queue.len()),
+        };
+        let block = Block::default()
+            .borders(ratatui::widgets::Borders::ALL)
+            .border_style(Style::default().fg(border))
+            .title(Span::styled(
+                title,
+                Style::default().fg(if focused {
+                    self.theme.accent
+                } else {
+                    self.theme.dim
+                }),
+            ))
+            .style(Style::default().bg(self.theme.bg));
+
+        if self.queue.is_empty() {
+            frame.render_widget(
+                Paragraph::new("queue is empty — press Enter on a file to play it")
+                    .block(block)
+                    .style(Style::default().fg(self.theme.dim).bg(self.theme.bg)),
+                area,
+            );
+            return;
+        }
+
+        let items: Vec<ListItem> = self
+            .queue
+            .iter()
+            .enumerate()
+            .map(|(index, track)| {
+                let playing = self.current == Some(index);
+                let duration = self
+                    .durations
+                    .get(&self.duration_key(&track.path))
+                    .map(|seconds| format_time(*seconds))
+                    .unwrap_or_else(|| "--:--".into());
+                ListItem::new(Line::from(vec![
+                    Span::styled(
+                        format!("{:>3} ", index + 1),
+                        Style::default().fg(self.theme.dim),
+                    ),
+                    Span::styled(
+                        if playing { "▶ " } else { "  " },
+                        Style::default().fg(self.theme.accent),
+                    ),
+                    Span::styled(
+                        track.title.clone(),
+                        Style::default().fg(if playing {
+                            self.theme.accent
+                        } else {
+                            self.theme.fg
+                        }),
+                    ),
+                    Span::styled(
+                        format!("  {duration}"),
+                        Style::default().fg(self.theme.dim),
+                    ),
+                ]))
+            })
+            .collect();
+
+        let list = List::new(items)
+            .block(block)
+            .highlight_style(
+                Style::default()
+                    .bg(self.theme.selection)
+                    .fg(self.theme.fg)
+                    .add_modifier(Modifier::BOLD),
+            )
+            .highlight_symbol(" ");
+        let mut state = ListState::default();
+        state.select(Some(self.queue_selected));
+        frame.render_stateful_widget(list, area, &mut state);
+    }
+
+    fn draw_spectrum(&mut self, frame: &mut Frame, area: Rect) {
+        let block = Block::default()
+            .borders(ratatui::widgets::Borders::ALL)
+            .border_style(Style::default().fg(self.theme.border))
+            .title(Span::styled(
+                " spectrum ",
+                Style::default().fg(self.theme.dim),
+            ))
+            .style(Style::default().bg(self.theme.bg));
+        let inner = block.inner(area);
+        frame.render_widget(block, area);
+        if inner.width == 0 || inner.height == 0 {
+            return;
+        }
+        if !self.visualizer {
+            frame.render_widget(
+                Paragraph::new("visualizer off — press v")
+                    .alignment(ratatui::layout::Alignment::Center)
+                    .style(Style::default().fg(self.theme.dim)),
+                inner,
+            );
+            return;
+        }
+
+        let bars = inner.width as usize;
+        let remote = self
+            .output
+            .as_ref()
+            .map(|output| output.is_remote())
+            .unwrap_or(false);
+        let (levels, peaks) = if remote && !self.remote_levels.is_empty() {
+            (
+                remote::resample(&self.remote_levels, bars),
+                remote::resample(&self.remote_peaks, bars),
+            )
+        } else {
+            self.spectrum.resize(bars);
+            (
+                self.spectrum.bars().to_vec(),
+                self.spectrum.peaks().to_vec(),
+            )
+        };
+        let height = inner.height as f32;
+        let eighth_cells = inner.height as u32 * 8;
+        let buffer = frame.buffer_mut();
+
+        // Unicode block elements: 1/8 → 8/8 of a cell.
+        const EIGHTHS: [&str; 8] = ["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"];
+
+        for x in 0..bars {
+            let level = levels[x].clamp(0.0, 1.0);
+            let filled = ((level * height * 8.0).round() as u32).min(eighth_cells);
+            if filled > 0 {
+                let full = filled / 8;
+                let remainder = filled % 8;
+                for row in 0..full {
+                    let y = inner.bottom() - 1 - row as u16;
+                    let t = (row as f32 + 1.0) / height;
+                    buffer[(inner.x + x as u16, y)]
+                        .set_symbol("█")
+                        .set_fg(self.theme.spectrum_color(t));
+                }
+                if remainder > 0 {
+                    let row = full as u16;
+                    if row < inner.height {
+                        let y = inner.bottom() - 1 - row;
+                        let t = (filled as f32 / 8.0) / height;
+                        buffer[(inner.x + x as u16, y)]
+                            .set_symbol(EIGHTHS[(remainder - 1) as usize])
+                            .set_fg(self.theme.spectrum_color(t));
+                    }
+                }
+            }
+
+            // Peak-hold as an upper-eighth line, also at 1/8-cell resolution.
+            let peak = peaks[x].clamp(0.0, 1.0);
+            let peak_filled =
+                ((peak * height * 8.0).round() as u32).min(eighth_cells);
+            if peak > 0.03 && peak_filled > filled {
+                let cell = (peak_filled - 1) / 8;
+                if cell < inner.height as u32 {
+                    let y = inner.bottom() - 1 - cell as u16;
+                    buffer[(inner.x + x as u16, y)]
+                        .set_symbol("▔")
+                        .set_fg(self.theme.fg);
+                }
+            }
+        }
+    }
+
+    fn draw_progress(&self, frame: &mut Frame, area: Rect) {
+        let position = if self.current.is_some() {
+            self.output
+                .as_ref()
+                .map(|output| output.position_secs())
+                .unwrap_or(0.0)
+                .max(0.0)
+        } else {
+            0.0
+        };
+        let duration = self.duration();
+        let (ratio, label) = match duration {
+            Some(duration) if duration > 0.0 => (
+                (position / duration).clamp(0.0, 1.0),
+                format!("{} / {}", format_time(position), format_time(duration)),
+            ),
+            _ => (0.0, format_time(position)),
+        };
+        let gauge = Gauge::default()
+            .gauge_style(
+                Style::default()
+                    .fg(self.theme.accent)
+                    .bg(self.theme.panel),
+            )
+            .ratio(ratio)
+            .label(Span::styled(label, Style::default().fg(self.theme.fg)));
+        frame.render_widget(gauge, area);
+    }
+
+    fn draw_footer(&self, frame: &mut Frame, area: Rect) {
+        if let Some(status) = &self.status {
+            let color = if status.error {
+                self.theme.error
+            } else {
+                self.theme.good
+            };
+            frame.render_widget(
+                Paragraph::new(Line::from(Span::styled(
+                    format!(" {}", status.text),
+                    Style::default().fg(color),
+                )))
+                .style(Style::default().bg(self.theme.bg)),
+                area,
+            );
+            return;
+        }
+        let focus = match self.focus {
+            Focus::Browser => "browser",
+            Focus::Queue => "queue",
+        };
+        let hints = format!(
+            " {focus} · space pause · ←/→ seek · n/p track · a add · m menu · P playlists · R resources · s save · ? help · q quit"
+        );
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                hints,
+                Style::default().fg(self.theme.dim),
+            )))
+            .style(Style::default().bg(self.theme.bg)),
+            area,
+        );
+    }
+
+    fn draw_popup(&self, frame: &mut Frame, area: Rect) {
+        let popup = match &self.popup {
+            Some(popup) => popup.clone(),
+            None => return,
+        };
+        let rect = centered_rect(68, 62, area);
+        frame.render_widget(Clear, rect);
+        let block = Block::default()
+            .borders(ratatui::widgets::Borders::ALL)
+            .border_style(Style::default().fg(self.theme.accent))
+            .style(Style::default().bg(self.theme.panel))
+            .title(Span::styled(
+                " musshic ",
+                Style::default()
+                    .fg(self.theme.accent)
+                    .add_modifier(Modifier::BOLD),
+            ));
+        let inner = block.inner(rect);
+        frame.render_widget(block, rect);
+
+        match popup {
+            Popup::Menu { selected } => {
+                let layout = Layout::default()
+                    .direction(Direction::Vertical)
+                    .constraints(vec![Constraint::Min(1), Constraint::Length(1)])
+                    .split(inner);
+                let entries = self.menu_entries();
+                let items: Vec<ListItem> = entries
+                    .iter()
+                    .map(|entry| {
+                        let (marker, label_style) = if entry.enabled {
+                            ("▸ ", Style::default().fg(self.theme.fg))
+                        } else {
+                            ("✕ ", Style::default().fg(self.theme.dim))
+                        };
+                        ListItem::new(Line::from(vec![
+                            Span::styled(marker, Style::default().fg(self.theme.accent)),
+                            Span::styled(
+                                format!("{:<22}", entry.label),
+                                label_style.add_modifier(Modifier::BOLD),
+                            ),
+                            Span::styled(
+                                entry.hint.clone(),
+                                Style::default().fg(self.theme.dim),
+                            ),
+                        ]))
+                    })
+                    .collect();
+                let list = List::new(items).highlight_style(
+                    Style::default()
+                        .bg(self.theme.selection)
+                        .fg(self.theme.accent)
+                        .add_modifier(Modifier::BOLD),
+                );
+                let mut state = ListState::default();
+                if !entries.is_empty() {
+                    state.select(Some(selected.min(entries.len() - 1)));
+                }
+                frame.render_stateful_widget(list, layout[0], &mut state);
+                frame.render_widget(
+                    Paragraph::new(Span::styled(
+                        " enter select · j/k move · m/esc close",
+                        Style::default().fg(self.theme.dim),
+                    )),
+                    layout[1],
+                );
+            }
+            Popup::Playlists { selected } => {
+                let layout = Layout::default()
+                    .direction(Direction::Vertical)
+                    .constraints(vec![Constraint::Min(1), Constraint::Length(1)])
+                    .split(inner);
+                let items: Vec<ListItem> = if self.playlists.is_empty() {
+                    vec![ListItem::new(Span::styled(
+                        "no playlists yet — press s in the main view to create one",
+                        Style::default().fg(self.theme.dim),
+                    ))]
+                } else {
+                    self.playlists
+                        .iter()
+                        .map(|name| {
+                            ListItem::new(Span::styled(
+                                format!("  {name}"),
+                                Style::default().fg(self.theme.fg),
+                            ))
+                        })
+                        .collect()
+                };
+                let list = List::new(items).highlight_style(
+                    Style::default()
+                        .bg(self.theme.selection)
+                        .fg(self.theme.accent)
+                        .add_modifier(Modifier::BOLD),
+                );
+                let mut state = ListState::default();
+                if !self.playlists.is_empty() {
+                    state.select(Some(selected.min(self.playlists.len() - 1)));
+                }
+                frame.render_stateful_widget(list, layout[0], &mut state);
+                frame.render_widget(
+                    Paragraph::new(Span::styled(
+                        " enter load · j/k move · esc close",
+                        Style::default().fg(self.theme.dim),
+                    )),
+                    layout[1],
+                );
+            }
+            Popup::Resources { selected } => {
+                let layout = Layout::default()
+                    .direction(Direction::Vertical)
+                    .constraints(vec![Constraint::Min(1), Constraint::Length(1)])
+                    .split(inner);
+                let default_name = self.cfg.library.default.clone();
+                let items: Vec<ListItem> = if self.cfg.library.resources.is_empty() {
+                    vec![ListItem::new(Span::styled(
+                        "no resources yet — press n to add one",
+                        Style::default().fg(self.theme.dim),
+                    ))]
+                } else {
+                    self.cfg
+                        .library
+                        .resources
+                        .iter()
+                        .map(|resource| {
+                            let is_default = default_name
+                                .as_ref()
+                                .map(|name| name.eq_ignore_ascii_case(&resource.name))
+                                .unwrap_or(false);
+                            ListItem::new(Line::from(vec![
+                                Span::styled(
+                                    if is_default { "* " } else { "  " },
+                                    Style::default().fg(self.theme.accent),
+                                ),
+                                Span::styled(
+                                    format!("{:<16}", resource.name),
+                                    Style::default().fg(self.theme.fg),
+                                ),
+                                Span::styled(
+                                    format!(" {}", resource.path),
+                                    Style::default().fg(self.theme.dim),
+                                ),
+                            ]))
+                        })
+                        .collect()
+                };
+                let list = List::new(items).highlight_style(
+                    Style::default()
+                        .bg(self.theme.selection)
+                        .fg(self.theme.accent)
+                        .add_modifier(Modifier::BOLD),
+                );
+                let mut state = ListState::default();
+                if !self.cfg.library.resources.is_empty() {
+                    state.select(Some(
+                        selected.min(self.cfg.library.resources.len() - 1),
+                    ));
+                }
+                frame.render_stateful_widget(list, layout[0], &mut state);
+                frame.render_widget(
+                    Paragraph::new(Span::styled(
+                        " enter open · a add current · n new · D default · x remove",
+                        Style::default().fg(self.theme.dim),
+                    )),
+                    layout[1],
+                );
+            }
+            Popup::AddResource { name, path, field } => {
+                let name_marker = if field == AddField::Name { "▸ " } else { "  " };
+                let path_marker = if field == AddField::Path { "▸ " } else { "  " };
+                let cursor = |active: bool| {
+                    if active { "▌" } else { "" }
+                };
+                let text = vec![
+                    Line::from(Span::styled(
+                        format!("add a named resource on {}", self.transport.label),
+                        Style::default().fg(self.theme.dim),
+                    )),
+                    Line::from(""),
+                    Line::from(vec![
+                        Span::styled(name_marker, Style::default().fg(self.theme.accent)),
+                        Span::styled("name: ", Style::default().fg(self.theme.dim)),
+                        Span::styled(name.clone(), Style::default().fg(self.theme.fg)),
+                        Span::styled(
+                            cursor(field == AddField::Name),
+                            Style::default().fg(self.theme.accent),
+                        ),
+                    ]),
+                    Line::from(vec![
+                        Span::styled(path_marker, Style::default().fg(self.theme.accent)),
+                        Span::styled("path: ", Style::default().fg(self.theme.dim)),
+                        Span::styled(path.clone(), Style::default().fg(self.theme.fg)),
+                        Span::styled(
+                            cursor(field == AddField::Path),
+                            Style::default().fg(self.theme.accent),
+                        ),
+                    ]),
+                    Line::from(Span::styled(
+                        "        tip: press Tab to autocomplete folders",
+                        Style::default()
+                            .fg(self.theme.accent)
+                            .add_modifier(Modifier::ITALIC),
+                    )),
+                    Line::from(""),
+                    Line::from(Span::styled(
+                        format!(
+                            "the directory must exist on {} and be readable",
+                            self.transport.label
+                        ),
+                        Style::default().fg(self.theme.dim),
+                    )),
+                    Line::from(Span::styled(
+                        "example: /srv/music",
+                        Style::default().fg(self.theme.dim),
+                    )),
+                    Line::from(""),
+                    Line::from(Span::styled(
+                        "tab complete / next field · shift+tab name · enter add · esc",
+                        Style::default().fg(self.theme.dim),
+                    )),
+                ];
+                frame.render_widget(
+                    Paragraph::new(text)
+                        .block(Block::default().style(Style::default().bg(self.theme.panel)))
+                        .wrap(Wrap { trim: false }),
+                    inner,
+                );
+            }
+            Popup::SaveAs { input } => {
+                let text = vec![
+                    Line::from(Span::styled(
+                        format!("save queue to {} · {}", self.transport.label, self.transport.playlists_dir()),
+                        Style::default().fg(self.theme.dim),
+                    )),
+                    Line::from(""),
+                    Line::from(vec![
+                        Span::styled("name: ", Style::default().fg(self.theme.dim)),
+                        Span::styled(input.clone(), Style::default().fg(self.theme.fg)),
+                        Span::styled("▌", Style::default().fg(self.theme.accent)),
+                    ]),
+                    Line::from(Span::styled(
+                        format!("      queue-{}", self.queue.len()),
+                        Style::default().fg(self.theme.dim),
+                    )),
+                    Line::from(""),
+                    Line::from(Span::styled(
+                        "enter save · esc cancel",
+                        Style::default().fg(self.theme.dim),
+                    )),
+                ];
+                frame.render_widget(
+                    Paragraph::new(text)
+                        .block(Block::default().style(Style::default().bg(self.theme.panel)))
+                        .wrap(Wrap { trim: false }),
+                    inner,
+                );
+            }
+            Popup::Help => {
+                let lines = vec![
+                    Line::from(Span::styled("keys", Style::default().fg(self.theme.accent).add_modifier(Modifier::BOLD))),
+                    Line::from(""),
+                    Line::from("j / k, ↑ / ↓     move"),
+                    Line::from("enter / l        open dir or play file"),
+                    Line::from("backspace / h    parent directory"),
+                    Line::from("tab              switch browser / queue"),
+                    Line::from("space            pause / resume"),
+                    Line::from("← / →            seek -5 / +5 seconds"),
+                    Line::from("n / p            next / previous track"),
+                    Line::from("+ / -            volume"),
+                    Line::from("a                add selected file to queue"),
+                    Line::from("d                remove selected queue item"),
+                    Line::from("c                clear queue"),
+                    Line::from("P                playlists"),
+                    Line::from("m                menu (remote play, resources, playlists)"),
+                    Line::from("R                library resources (named, sandboxed roots)"),
+                    Line::from("s / S            save queue / save as"),
+                    Line::from("r                refresh listing"),
+                    Line::from("v                toggle spectrum"),
+                    Line::from("q                quit"),
+                    Line::from(""),
+                    Line::from(Span::styled(
+                        "playlists and config live in ~/.musshic on the connected host",
+                        Style::default().fg(self.theme.dim),
+                    )),
+                ];
+                frame.render_widget(
+                    Paragraph::new(lines)
+                        .style(Style::default().bg(self.theme.panel).fg(self.theme.fg))
+                        .wrap(Wrap { trim: false }),
+                    inner,
+                );
+            }
+        }
+    }
+}
+
+fn parent_path(path: &str) -> String {
+    let trimmed = path.trim_end_matches('/');
+    match trimmed.rfind('/') {
+        Some(0) => "/".into(),
+        Some(index) => trimmed[..index].to_string(),
+        None => "/".into(),
+    }
+}
+
+/// Split an absolute path into (directory, last component). A trailing slash
+/// means the prefix is empty, so completion lists the directory contents.
+fn split_path(path: &str) -> (String, String) {
+    if path.ends_with('/') {
+        let dir = if path.len() > 1 {
+            path.trim_end_matches('/').to_string()
+        } else {
+            "/".to_string()
+        };
+        return (dir, String::new());
+    }
+    match path.rfind('/') {
+        Some(0) => ("/".to_string(), path[1..].to_string()),
+        Some(index) => (path[..index].to_string(), path[index + 1..].to_string()),
+        None => ("/".to_string(), path.to_string()),
+    }
+}
+
+fn join_path(dir: &str, name: &str) -> String {
+    if dir.ends_with('/') {
+        format!("{dir}{name}")
+    } else {
+        format!("{dir}/{name}")
+    }
+}
+
+fn longest_common_prefix(names: &[String]) -> String {
+    let first = match names.first() {
+        Some(first) => first,
+        None => return String::new(),
+    };
+    let mut length = first.chars().count();
+    for name in &names[1..] {
+        let shared = first
+            .chars()
+            .zip(name.chars())
+            .take_while(|(a, b)| a == b)
+            .count();
+        length = length.min(shared);
+        if length == 0 {
+            break;
+        }
+    }
+    first.chars().take(length).collect()
+}
+
+fn short_path(path: &str, max: usize) -> String {
+    let count = path.chars().count();
+    if count <= max {
+        return path.to_string();
+    }
+    let tail: String = path
+        .chars()
+        .skip(count.saturating_sub(max.saturating_sub(1)))
+        .collect();
+    format!("…{tail}")
+}
+
+fn display_title(value: &str) -> String {
+    value.replace('_', " ")
+}
+
+fn format_time(seconds: f64) -> String {
+    if !seconds.is_finite() || seconds < 0.0 {
+        return "--:--".into();
+    }
+    let total = seconds.round() as u64;
+    let hours = total / 3600;
+    let minutes = (total % 3600) / 60;
+    let seconds = total % 60;
+    if hours > 0 {
+        format!("{hours}:{minutes:02}:{seconds:02}")
+    } else {
+        format!("{minutes}:{seconds:02}")
+    }
+}
+
+fn centered_rect(percent_x: u16, percent_y: u16, area: Rect) -> Rect {
+    let vertical = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints(vec![
+            Constraint::Percentage((100 - percent_y) / 2),
+            Constraint::Percentage(percent_y),
+            Constraint::Percentage((100 - percent_y) / 2),
+        ])
+        .split(area);
+    let horizontal = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints(vec![
+            Constraint::Percentage((100 - percent_x) / 2),
+            Constraint::Percentage(percent_x),
+            Constraint::Percentage((100 - percent_x) / 2),
+        ])
+        .split(vertical[1]);
+    horizontal[1]
+}

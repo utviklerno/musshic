@@ -1,0 +1,663 @@
+//! Transport layer: the local machine or a remote host reached over SSH.
+//!
+//! Remote hosts never need a package installed. On first connect a small POSIX
+//! shell agent is written to `~/.musshic/agent.sh`, which owns listings, config
+//! and playlist I/O with atomic writes and private permissions. Audio is
+//! streamed separately by piping ffmpeg's raw PCM output over the same SSH
+//! connection.
+
+use anyhow::{bail, Context, Result};
+use base64::Engine;
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use crate::config::{self, HostConfig};
+
+const AGENT: &str = include_str!("agent.sh");
+const AGENT_VERSION: &str = "3";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PathKind {
+    Dir,
+    File,
+    Missing,
+}
+
+#[derive(Debug, Clone)]
+pub struct Entry {
+    pub name: String,
+    pub is_dir: bool,
+    #[allow(dead_code)]
+    pub size: u64,
+    #[allow(dead_code)]
+    pub mtime: u64,
+    pub path: String,
+}
+
+#[derive(Clone)]
+pub struct Transport {
+    pub label: String,
+    kind: Kind,
+}
+
+#[derive(Clone)]
+enum Kind {
+    Local { home: PathBuf },
+    Ssh { target: String, home: PathBuf },
+}
+
+impl Transport {
+    pub fn connect(host: &HostConfig) -> Result<Self> {
+        match &host.target {
+            None => {
+                let home = config::home_dir()?;
+                let t = Transport {
+                    label: "local".into(),
+                    kind: Kind::Local { home: home.clone() },
+                };
+                t.ensure_local_layout()?;
+                Ok(t)
+            }
+            Some(target) => Self::connect_ssh(target.clone(), host.name.clone()),
+        }
+    }
+
+    fn connect_ssh(target: String, label: String) -> Result<Self> {
+        let mut t = Transport {
+            label,
+            kind: Kind::Ssh {
+                target: target.clone(),
+                home: PathBuf::new(),
+            },
+        };
+
+        if !t.ping().unwrap_or(false) {
+            t.install_agent()?;
+        }
+
+        let out = t.agent_checked(&["init"])?;
+        let text = String::from_utf8_lossy(&out);
+        let mut lines = text.lines();
+        let first = lines.next().unwrap_or("").trim();
+        if first != "OK" {
+            bail!("agent init returned: {first}");
+        }
+        let home = lines.next().unwrap_or("").trim().to_string();
+        if home.is_empty() {
+            bail!("agent init did not report a home directory");
+        }
+
+        if let Kind::Ssh { home: h, .. } = &mut t.kind {
+            *h = PathBuf::from(&home);
+        }
+        Ok(t)
+    }
+
+    /// No agent install path for local hosts: create the same layout directly.
+    fn ensure_local_layout(&self) -> Result<()> {
+        let root = self.home().join(".musshic");
+        if root
+            .symlink_metadata()
+            .map(|m| m.file_type().is_symlink())
+            .unwrap_or(false)
+        {
+            bail!("{} is a symlink; refusing to use it", root.display());
+        }
+        fs::create_dir_all(root.join("playlists"))
+            .with_context(|| format!("creating {}", root.display()))?;
+        fs::create_dir_all(root.join("cache"))?;
+        set_mode(&root, 0o700)?;
+        set_mode(&root.join("playlists"), 0o700)?;
+        set_mode(&root.join("cache"), 0o700)?;
+        Ok(())
+    }
+
+    pub fn is_remote(&self) -> bool {
+        matches!(self.kind, Kind::Ssh { .. })
+    }
+
+    pub fn ssh_target(&self) -> Option<&str> {
+        match &self.kind {
+            Kind::Ssh { target, .. } => Some(target),
+            _ => None,
+        }
+    }
+
+    /// Run a shell snippet on the remote host, optionally feeding stdin.
+    pub fn run_remote_script(&self, script: &str, input: Option<&[u8]>) -> Result<Output> {
+        match &self.kind {
+            Kind::Ssh { target, .. } => remote_run(target, script, input),
+            _ => bail!("remote commands require an SSH transport"),
+        }
+    }
+
+    pub fn home(&self) -> PathBuf {
+        match &self.kind {
+            Kind::Local { home } | Kind::Ssh { home, .. } => home.clone(),
+        }
+    }
+
+    pub fn home_str(&self) -> String {
+        self.home().to_string_lossy().to_string()
+    }
+
+    pub fn expand(&self, path: &str) -> String {
+        let home = self.home_str();
+        if path == "~" {
+            return home;
+        }
+        if let Some(rest) = path.strip_prefix("~/") {
+            return format!("{}/{}", home.trim_end_matches('/'), rest);
+        }
+        if path.is_empty() {
+            return home;
+        }
+        if path.starts_with('/') {
+            path.to_string()
+        } else {
+            // SSH sessions and the agent both start in $HOME, so relative
+            // resource paths are resolved there.
+            format!("{}/{}", home.trim_end_matches('/'), path)
+        }
+    }
+
+    pub fn config_path(&self) -> String {
+        format!("{}/.musshic/config.toml", self.home_str())
+    }
+
+    pub fn playlists_dir(&self) -> String {
+        format!("{}/.musshic/playlists", self.home_str())
+    }
+
+    /// Build an SSH command that executes `script` with piped stdio.
+    pub fn ssh_process(&self, script: &str) -> Result<Command> {
+        match &self.kind {
+            Kind::Ssh { target, .. } => {
+                let mut cmd = ssh_base(target);
+                cmd.arg(script);
+                Ok(cmd)
+            }
+            _ => bail!("remote processes require an SSH transport"),
+        }
+    }
+
+    pub fn read_config(&self) -> Result<Option<String>> {
+        match &self.kind {
+            Kind::Local { home } => {
+                let path = home.join(".musshic/config.toml");
+                match fs::read_to_string(&path) {
+                    Ok(text) => Ok(Some(text)),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                    Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
+                }
+            }
+            Kind::Ssh { .. } => {
+                let out = self.agent(&["config-read"], None)?;
+                if out.status.code() == Some(4) {
+                    return Ok(None);
+                }
+                let out = check(out, "reading remote config")?;
+                Ok(Some(String::from_utf8_lossy(&out.stdout).to_string()))
+            }
+        }
+    }
+
+    pub fn write_config(&self, text: &str) -> Result<()> {
+        match &self.kind {
+            Kind::Local { home } => {
+                let root = home.join(".musshic");
+                fs::create_dir_all(&root)?;
+                set_mode(&root, 0o700)?;
+                atomic_write(&root.join("config.toml"), text.as_bytes(), 0o600)
+            }
+            Kind::Ssh { .. } => {
+                let out = self.agent(&["config-write"], Some(text.as_bytes()))?;
+                check(out, "writing remote config").map(|_| ())
+            }
+        }
+    }
+
+    /// Classify a path without listing its contents (cheap even for huge dirs).
+    pub fn path_kind(&self, path: &str) -> Result<PathKind> {
+        match &self.kind {
+            Kind::Local { .. } => match fs::metadata(path) {
+                Ok(meta) if meta.is_dir() => Ok(PathKind::Dir),
+                Ok(_) => Ok(PathKind::File),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(PathKind::Missing),
+                Err(err) => Err(err).with_context(|| format!("checking {path}")),
+            },
+            Kind::Ssh { .. } => {
+                let out = self.agent_checked(&["stat", path])?;
+                match String::from_utf8_lossy(&out).trim() {
+                    "dir" => Ok(PathKind::Dir),
+                    "file" => Ok(PathKind::File),
+                    _ => Ok(PathKind::Missing),
+                }
+            }
+        }
+    }
+
+    /// Resolve a directory to a canonical absolute path (symlinks resolved).
+    /// Used to keep browsing inside a resource even when it contains symlinks.
+    pub fn canonical_dir(&self, path: &str) -> Result<String> {
+        match &self.kind {
+            Kind::Local { .. } => {
+                let real = fs::canonicalize(path)
+                    .with_context(|| format!("resolving {path}"))?;
+                if !real.is_dir() {
+                    bail!("not a directory: {path}");
+                }
+                Ok(real.to_string_lossy().to_string())
+            }
+            Kind::Ssh { .. } => {
+                let out = self.agent_checked(&["realpath", path])?;
+                let text = String::from_utf8_lossy(&out).trim().to_string();
+                if text.is_empty() {
+                    bail!("cannot resolve {path}");
+                }
+                Ok(text)
+            }
+        }
+    }
+
+    pub fn list_dir(&self, path: &str) -> Result<Vec<Entry>> {        match &self.kind {
+            Kind::Local { .. } => list_dir_local(path),
+            Kind::Ssh { .. } => {
+                let out = self.agent(&["ls", path], None)?;
+                let out = check(out, "listing remote directory")?;
+                parse_listing(path, &String::from_utf8_lossy(&out.stdout))
+            }
+        }
+    }
+
+    pub fn list_playlists(&self) -> Result<Vec<String>> {
+        match &self.kind {
+            Kind::Local { home } => {
+                let dir = home.join(".musshic/playlists");
+                if !dir.is_dir() {
+                    return Ok(Vec::new());
+                }
+                let mut names = Vec::new();
+                for entry in fs::read_dir(dir)? {
+                    let entry = entry?;
+                    let name = entry.file_name().to_string_lossy().to_string();
+                    if let Some(stem) = name.strip_suffix(".m3u") {
+                        if entry.file_type()?.is_file() {
+                            names.push(stem.to_string());
+                        }
+                    }
+                }
+                names.sort_by_key(|n| n.to_lowercase());
+                Ok(names)
+            }
+            Kind::Ssh { .. } => {
+                let out = self.agent_checked(&["playlist-list"])?;
+                let mut names = Vec::new();
+                for line in String::from_utf8_lossy(&out).lines() {
+                    let line = line.trim();
+                    if line.is_empty() {
+                        continue;
+                    }
+                    names.push(decode_b64(line)?);
+                }
+                names.sort_by_key(|n| n.to_lowercase());
+                Ok(names)
+            }
+        }
+    }
+
+    pub fn read_playlist(&self, name: &str) -> Result<String> {
+        validate_playlist_name(name)?;
+        match &self.kind {
+            Kind::Local { home } => {
+                let path = home.join(".musshic/playlists").join(format!("{name}.m3u"));
+                fs::read_to_string(&path)
+                    .with_context(|| format!("reading playlist {}", path.display()))
+            }
+            Kind::Ssh { .. } => {
+                let out = self.agent_checked(&["playlist-read", name])?;
+                Ok(String::from_utf8_lossy(&out).to_string())
+            }
+        }
+    }
+
+    pub fn write_playlist(&self, name: &str, text: &str) -> Result<()> {
+        validate_playlist_name(name)?;
+        match &self.kind {
+            Kind::Local { home } => {
+                let dir = home.join(".musshic/playlists");
+                fs::create_dir_all(&dir)?;
+                set_mode(&dir, 0o700)?;
+                atomic_write(&dir.join(format!("{name}.m3u")), text.as_bytes(), 0o600)
+            }
+            Kind::Ssh { .. } => {
+                let out = self.agent(&["playlist-write", name], Some(text.as_bytes()))?;
+                check(out, "writing remote playlist").map(|_| ())
+            }
+        }
+    }
+
+    pub fn delete_playlist(&self, name: &str) -> Result<()> {
+        validate_playlist_name(name)?;
+        match &self.kind {
+            Kind::Local { home } => {
+                let path = home.join(".musshic/playlists").join(format!("{name}.m3u"));
+                fs::remove_file(&path)
+                    .with_context(|| format!("deleting {}", path.display()))
+            }
+            Kind::Ssh { .. } => {
+                let out = self.agent(&["playlist-delete", name], None)?;
+                check(out, "deleting remote playlist").map(|_| ())
+            }
+        }
+    }
+
+    pub fn probe_duration(&self, path: &str) -> Result<f64> {
+        let args = [
+            "-v",
+            "error",
+            "-show_entries",
+            "format=duration",
+            "-of",
+            "default=nw=1:nk=1",
+            path,
+        ];
+        let out = match &self.kind {
+            Kind::Local { .. } => Command::new("ffprobe")
+                .args(args)
+                .output()
+                .context("running ffprobe")?,
+            Kind::Ssh { target, .. } => {
+                let line = std::iter::once("ffprobe")
+                    .chain(args.iter().copied())
+                    .map(shell_quote)
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                remote_run(target, &line, None)?
+            }
+        };
+        let out = check(out, "ffprobe")?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        let value = text.trim().lines().next().unwrap_or("").trim();
+        value
+            .parse::<f64>()
+            .with_context(|| format!("ffprobe returned no duration ({value:?})"))
+    }
+
+    /// Build the ffmpeg invocation that streams 48 kHz stereo s16le PCM.
+    pub fn play_command(&self, path: &str, seek: f64) -> Command {
+        let args = Self::decoder_args(path, seek);
+        match &self.kind {
+            Kind::Local { .. } => {
+                let mut cmd = Command::new("ffmpeg");
+                cmd.args(&args);
+                cmd
+            }
+            Kind::Ssh { target, .. } => {
+                let line = std::iter::once("ffmpeg")
+                    .chain(args.iter().map(String::as_str))
+                    .map(shell_quote)
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                let mut cmd = ssh_base(target);
+                cmd.arg(line);
+                cmd
+            }
+        }
+    }
+
+    pub fn decoder_args(path: &str, seek: f64) -> Vec<String> {
+        let mut args: Vec<String> = vec![
+            "-nostdin".into(),
+            "-hide_banner".into(),
+            "-loglevel".into(),
+            "error".into(),
+        ];
+        if seek > 0.01 {
+            args.push("-ss".into());
+            args.push(format!("{seek:.3}"));
+        }
+        args.push("-i".into());
+        args.push(path.to_string());
+        for arg in [
+            "-map", "0:a:0?", "-vn", "-f", "s16le", "-ac", "2", "-ar", "48000", "-",
+        ] {
+            args.push(arg.into());
+        }
+        args
+    }
+
+    pub fn local_decoder_command(path: &str, seek: f64) -> Command {
+        let mut cmd = Command::new("ffmpeg");
+        cmd.args(Self::decoder_args(path, seek));
+        cmd
+    }
+
+    fn ping(&self) -> Result<bool> {
+        let out = self.agent(&["ping"], None)?;
+        Ok(out.status.success()
+            && String::from_utf8_lossy(&out.stdout).trim() == format!("OK {AGENT_VERSION}"))
+    }
+
+    fn install_agent(&self) -> Result<()> {
+        let target = match &self.kind {
+            Kind::Ssh { target, .. } => target,
+            _ => bail!("agent install is only used for SSH hosts"),
+        };
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let marker = format!("MUSSHIC_AGENT_EOF_{}_{}", std::process::id(), nanos);
+        let script = format!(
+            "umask 077\n\
+             mkdir -p \"$HOME/.musshic/playlists\" \"$HOME/.musshic/cache\" || exit 1\n\
+             chmod 700 \"$HOME/.musshic\" 2>/dev/null\n\
+             printf '{AGENT_VERSION}\\n' > \"$HOME/.musshic/VERSION\"\n\
+             chmod 600 \"$HOME/.musshic/VERSION\" 2>/dev/null\n\
+             cat > \"$HOME/.musshic/agent.sh\" <<'{marker}'\n\
+             {AGENT}\n\
+             {marker}\n\
+             chmod 700 \"$HOME/.musshic/agent.sh\" || exit 1\n"
+        );
+        let out = remote_run(target, "sh -s", Some(script.as_bytes()))?;
+        check(out, "installing agent")?;
+        if !self.ping()? {
+            bail!("agent installed but did not respond; check that $HOME is writable over SSH");
+        }
+        Ok(())
+    }
+
+    fn agent(&self, args: &[&str], input: Option<&[u8]>) -> Result<Output> {
+        let target = match &self.kind {
+            Kind::Ssh { target, .. } => target,
+            _ => bail!("agent calls require an SSH transport"),
+        };
+        let mut script = String::from("\"$HOME/.musshic/agent.sh\"");
+        for arg in args {
+            script.push(' ');
+            script.push_str(&shell_quote(arg));
+        }
+        remote_run(target, &script, input)
+    }
+
+    fn agent_checked(&self, args: &[&str]) -> Result<Vec<u8>> {
+        let out = self.agent(args, None)?;
+        Ok(check(out, "remote agent")?.stdout)
+    }
+}
+
+fn set_mode(path: &Path, mode: u32) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let mut perms = fs::metadata(path)?.permissions();
+    perms.set_mode(mode);
+    fs::set_permissions(path, perms)?;
+    Ok(())
+}
+
+fn atomic_write(path: &Path, data: &[u8], mode: u32) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
+    fs::write(&tmp, data)?;
+    fs::set_permissions(&tmp, fs::Permissions::from_mode(mode))?;
+    fs::rename(&tmp, path)?;
+    Ok(())
+}
+
+fn list_dir_local(path: &str) -> Result<Vec<Entry>> {
+    let dir = Path::new(path);
+    if !dir.is_dir() {
+        bail!("not a directory: {path}");
+    }
+    let mut entries = Vec::new();
+    for entry in fs::read_dir(dir).with_context(|| format!("listing {path}"))? {
+        let entry = match entry {
+            Ok(e) => e,
+            Err(_) => continue,
+        };
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.starts_with('.') {
+            continue;
+        }
+        let meta = match fs::metadata(entry.path()) {
+            Ok(m) => m,
+            Err(_) => continue,
+        };
+        let mtime = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        entries.push(Entry {
+            path: join_path(path, &name),
+            is_dir: meta.is_dir(),
+            size: meta.len(),
+            mtime,
+            name,
+        });
+    }
+    Ok(entries)
+}
+
+fn parse_listing(dir: &str, text: &str) -> Result<Vec<Entry>> {
+    let mut entries = Vec::new();
+    for line in text.lines() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let mut parts = line.split('\t');
+        let kind = parts.next().unwrap_or("");
+        let size = parts.next().unwrap_or("0").parse::<u64>().unwrap_or(0);
+        let mtime = parts.next().unwrap_or("0").parse::<u64>().unwrap_or(0);
+        let name_b64 = match parts.next() {
+            Some(v) => v,
+            None => continue,
+        };
+        let name = match decode_b64(name_b64) {
+            Ok(n) => n,
+            Err(_) => continue,
+        };
+        entries.push(Entry {
+            path: join_path(dir, &name),
+            is_dir: kind == "d",
+            size,
+            mtime,
+            name,
+        });
+    }
+    Ok(entries)
+}
+
+fn decode_b64(value: &str) -> Result<String> {
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(value.trim())
+        .context("invalid listing from agent")?;
+    Ok(String::from_utf8_lossy(&bytes).to_string())
+}
+
+fn join_path(dir: &str, name: &str) -> String {
+    if dir.ends_with('/') {
+        format!("{dir}{name}")
+    } else {
+        format!("{dir}/{name}")
+    }
+}
+
+fn validate_playlist_name(name: &str) -> Result<()> {
+    let valid = !name.is_empty()
+        && name.len() <= 80
+        && !name.starts_with('.')
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | ' '))
+        && name.chars().next().map(|c| c.is_ascii_alphanumeric()).unwrap_or(false);
+    if valid {
+        Ok(())
+    } else {
+        bail!("invalid playlist name: {name:?}")
+    }
+}
+
+pub fn shell_quote(value: &str) -> String {
+    let safe = !value.is_empty()
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-._/:@%+,=".contains(&b));
+    if safe {
+        value.to_string()
+    } else {
+        format!("'{}'", value.replace('\'', "'\\''"))
+    }
+}
+
+fn ssh_base(target: &str) -> Command {
+    let mut cmd = Command::new("ssh");
+    cmd.args([
+        "-T",
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        "ConnectTimeout=10",
+        "-o",
+        "ServerAliveInterval=30",
+    ]);
+    cmd.arg(target);
+    cmd
+}
+
+fn remote_run(target: &str, script: &str, input: Option<&[u8]>) -> Result<Output> {
+    let mut cmd = ssh_base(target);
+    cmd.arg(script);
+    cmd.stdin(if input.is_some() {
+        Stdio::piped()
+    } else {
+        Stdio::null()
+    });
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = cmd.spawn().context("starting ssh")?;
+    if let Some(data) = input {
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin.write_all(data).context("sending data over ssh")?;
+        }
+    }
+    child.wait_with_output().context("waiting for ssh")
+}
+
+fn check(out: Output, what: &str) -> Result<Output> {
+    if out.status.success() {
+        return Ok(out);
+    }
+    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+    if !stderr.is_empty() {
+        bail!("{what}: {stderr}");
+    }
+    let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if stdout.is_empty() {
+        bail!("{what} failed ({})", out.status);
+    }
+    bail!("{what} failed ({}): {stdout}", out.status)
+}
