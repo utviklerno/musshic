@@ -1360,6 +1360,12 @@ impl App {
             }
             KeyCode::Backspace | KeyCode::Char('\u{7f}') | KeyCode::Char('h') => self.go_up(),
             KeyCode::Char(' ') => self.toggle_pause(),
+            KeyCode::Right if key.modifiers.contains(KeyModifiers::SHIFT) => {
+                self.seek_by(10.0);
+            }
+            KeyCode::Left if key.modifiers.contains(KeyModifiers::SHIFT) => {
+                self.seek_by(-10.0);
+            }
             KeyCode::Right => {
                 if self.filter.is_some() {
                     self.set_status("use backspace to leave a filter level");
@@ -3463,9 +3469,9 @@ impl App {
             return;
         }
         let hints = if self.filter.is_some() {
-            " filter · backspace back · j/k/pgup/pgdn move · enter open/play · f order · esc close · q quit".to_string()
+            " filter · backspace back · j/k/pgup/pgdn move · enter open/play · shift+←/→ ±10s · esc close · q quit".to_string()
         } else {
-            " ←/→ history · j/k/pgup/pgdn move · enter open/play · space pause · Shift+L like · f filter · m menu · q quit".to_string()
+            " ←/→ history · shift+←/→ ±10s · j/k move · enter open/play · space pause · Shift+L like · f filter · m menu · q quit".to_string()
         };
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
@@ -3806,6 +3812,7 @@ impl App {
                     Line::from("esc              leave filter or clear status"),
                     Line::from("space            pause / resume"),
                     Line::from("[ / ]            seek -5 / +5 seconds"),
+                    Line::from("Shift+← / Shift+→  seek -10 / +10 seconds"),
                     Line::from("n / p            next / previous track"),
                     Line::from("+ / -            volume"),
                     Line::from("Shift+L          like track / album"),

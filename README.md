@@ -452,6 +452,7 @@ the same directory.
 | `→` | forward |
 | `Esc` | leave filter or clear status |
 | `Space` | pause / resume |
+| `Shift+←` / `Shift+→` | seek -10 / +10 seconds |
 | `[` / `]` | seek -5 / +5 seconds |
 | `n` / `p` | next / previous track |
 | `+` / `-` | volume |
