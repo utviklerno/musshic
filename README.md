@@ -468,6 +468,10 @@ the same directory.
 | `?` | in-app help |
 | `q` | quit |
 
+Holding Shift replaces the footer hints with “← Skip 10 seconds left” and
+“→ Skip 10 seconds right”. Terminals that do not report modifier-only events
+still show the message when the Shift+arrow is pressed.
+
 ## Limitations
 
 - One host per session; switching hosts means restarting.

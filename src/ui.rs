@@ -1,5 +1,5 @@
 use anyhow::Result;
-use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, ModifierKeyCode};
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::sync::mpsc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::config::{self, PlaybackConfig, ResourceConfig, ServerConfig, UiConfig};
 use crate::library::{self, LibraryIndex};
@@ -337,6 +337,8 @@ struct App {
     duration_rx: mpsc::Receiver<Vec<(String, Option<f64>)>>,
     probing: HashSet<String>,
     last_device_error: Option<String>,
+    shift_held: bool,
+    shift_until: Option<Instant>,
     media: Option<MediaControls>,
 }
 
@@ -431,7 +433,30 @@ pub fn run(host_arg: Option<String>, remote_requested: bool, mpris_enabled: bool
     }
 
     let mut terminal = ratatui::init();
+    let keyboard_enhanced = matches!(
+        crossterm::terminal::supports_keyboard_enhancement(),
+        Ok(true)
+    );
+    if keyboard_enhanced {
+        use crossterm::event::{
+            KeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
+        };
+        let _ = crossterm::execute!(
+            std::io::stdout(),
+            PushKeyboardEnhancementFlags(
+                KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
+                    | KeyboardEnhancementFlags::REPORT_EVENT_TYPES
+                    | KeyboardEnhancementFlags::REPORT_ALL_KEYS_AS_ESCAPE_CODES
+            )
+        );
+    }
     let result = app.run(&mut terminal);
+    if keyboard_enhanced {
+        let _ = crossterm::execute!(
+            std::io::stdout(),
+            crossterm::event::PopKeyboardEnhancementFlags
+        );
+    }
     ratatui::restore();
 
     if app.config_dirty {
@@ -580,6 +605,8 @@ impl App {
             duration_rx,
             probing: HashSet::new(),
             last_device_error: None,
+            shift_held: false,
+            shift_until: None,
             media,
         }
     }
@@ -590,8 +617,10 @@ impl App {
             terminal.draw(|frame| self.draw(frame))?;
             if event::poll(Duration::from_millis(50))? {
                 if let Event::Key(key) = event::read()? {
-                    if key.kind == KeyEventKind::Press {
-                        self.on_key(key);
+                    match key.kind {
+                        KeyEventKind::Press => self.on_key(key),
+                        KeyEventKind::Release => self.on_key_release(key),
+                        KeyEventKind::Repeat => {}
                     }
                 }
             }
@@ -600,6 +629,12 @@ impl App {
     }
 
     fn tick(&mut self) {
+        if let Some(deadline) = self.shift_until {
+            if Instant::now() >= deadline {
+                self.shift_held = false;
+                self.shift_until = None;
+            }
+        }
         self.handle_media_commands();
         while let Ok((generation, path, result)) = self.list_rx.try_recv() {
             if generation == self.list_gen {
@@ -1289,6 +1324,19 @@ impl App {
     }
 
     fn on_key(&mut self, key: KeyEvent) {
+        if matches!(
+            key.code,
+            KeyCode::Modifier(ModifierKeyCode::LeftShift)
+                | KeyCode::Modifier(ModifierKeyCode::RightShift)
+        ) {
+            self.shift_held = true;
+            self.shift_until = None;
+            return;
+        }
+        if !key.modifiers.contains(KeyModifiers::SHIFT) {
+            self.shift_held = false;
+            self.shift_until = None;
+        }
         if key.modifiers.contains(KeyModifiers::CONTROL)
             && matches!(key.code, KeyCode::Char('c'))
         {
@@ -1361,10 +1409,14 @@ impl App {
             KeyCode::Backspace | KeyCode::Char('\u{7f}') | KeyCode::Char('h') => self.go_up(),
             KeyCode::Char(' ') => self.toggle_pause(),
             KeyCode::Right if key.modifiers.contains(KeyModifiers::SHIFT) => {
-                self.seek_by(10.0);
+                self.shift_held = true;
+                self.shift_until = Some(Instant::now() + Duration::from_millis(1200));
+                self.seek_by_label(10.0, "Skip 10 seconds right");
             }
             KeyCode::Left if key.modifiers.contains(KeyModifiers::SHIFT) => {
-                self.seek_by(-10.0);
+                self.shift_held = true;
+                self.shift_until = Some(Instant::now() + Duration::from_millis(1200));
+                self.seek_by_label(-10.0, "Skip 10 seconds left");
             }
             KeyCode::Right => {
                 if self.filter.is_some() {
@@ -1422,6 +1474,17 @@ impl App {
             }
             KeyCode::Char('?') => self.popup = Some(Popup::Help),
             _ => {}
+        }
+    }
+
+    fn on_key_release(&mut self, key: KeyEvent) {
+        if matches!(
+            key.code,
+            KeyCode::Modifier(ModifierKeyCode::LeftShift)
+                | KeyCode::Modifier(ModifierKeyCode::RightShift)
+        ) {
+            self.shift_held = false;
+            self.shift_until = None;
         }
     }
 
@@ -1900,6 +1963,10 @@ impl App {
     }
 
     fn seek_by(&mut self, delta: f64) {
+        self.seek_by_label(delta, "seek");
+    }
+
+    fn seek_by_label(&mut self, delta: f64, label: &str) {
         if self.current.is_none() {
             return;
         }
@@ -1914,7 +1981,7 @@ impl App {
         }
         if let Some(index) = self.current {
             self.play_index(index, target);
-            self.set_status(format!("seek {}", format_time(target)));
+            self.set_status(format!("{label} — {}", format_time(target)));
         }
     }
 
@@ -3452,6 +3519,20 @@ impl App {
     }
 
     fn draw_footer(&self, frame: &mut Frame, area: Rect) {
+        if self.shift_held {
+            let text = " Shift held · ← Skip 10 seconds left      → Skip 10 seconds right";
+            frame.render_widget(
+                Paragraph::new(Line::from(Span::styled(
+                    text,
+                    Style::default()
+                        .fg(self.theme.accent)
+                        .add_modifier(Modifier::BOLD),
+                )))
+                .style(Style::default().bg(self.theme.bg)),
+                area,
+            );
+            return;
+        }
         if let Some(status) = &self.status {
             let color = if status.error {
                 self.theme.error
@@ -3813,6 +3894,7 @@ impl App {
                     Line::from("space            pause / resume"),
                     Line::from("[ / ]            seek -5 / +5 seconds"),
                     Line::from("Shift+← / Shift+→  seek -10 / +10 seconds"),
+                    Line::from("hold Shift      show skip hints in the footer"),
                     Line::from("n / p            next / previous track"),
                     Line::from("+ / -            volume"),
                     Line::from("Shift+L          like track / album"),
