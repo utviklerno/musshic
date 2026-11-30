@@ -1916,6 +1916,34 @@ impl App {
             }
             None => self.set_error("no audio output device is available"),
         }
+        self.follow_playing_track();
+    }
+
+    fn follow_playing_track(&mut self) {
+        let path = match self.current_track() {
+            Some(track) => track.path.clone(),
+            None => return,
+        };
+        if let Some(filter) = &mut self.filter {
+            if matches!(filter.level, FilterLevel::Tracks { .. }) {
+                if let Some(index) = filter
+                    .songs
+                    .iter()
+                    .position(|track| track.path == path)
+                {
+                    filter.selected = index;
+                }
+            }
+            return;
+        }
+        if let Some(index) = self
+            .browser
+            .entries
+            .iter()
+            .position(|entry| !entry.is_dir && entry.path == path)
+        {
+            self.browser.selected = index;
+        }
     }
 
     fn next_track(&mut self, automatic: bool) {
