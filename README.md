@@ -7,6 +7,12 @@ it on the server’s speakers. Likes, playlists, resources and preferences live
 on the server, so every workstation that logs in as the same SSH user sees the
 same setup. The audio library itself is never written to.
 
+## Contributors
+
+<a href="https://github.com/utviklerno/musshic/graphs/contributors">
+  <img src="https://contrib.rocks/image?repo=utviklerno/musshic" alt="Contributors" />
+</a>
+
 ![musshic screencap](screencap.gif)
 
 [Watch the full-quality MP4 screencap](screencap.mp4)
@@ -535,11 +541,5 @@ src/
 └── bin/
     └── musshic-remote.rs   server-side playback helper
 ```
-
-## Contributors
-
-<a href="https://github.com/utviklerno/musshic/graphs/contributors">
-  <img src="https://contrib.rocks/image?repo=utviklerno/musshic" alt="Contributors" />
-</a>
 
 Licensed under MIT.
