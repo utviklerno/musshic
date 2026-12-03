@@ -536,4 +536,10 @@ src/
     └── musshic-remote.rs   server-side playback helper
 ```
 
+## Contributors
+
+<a href="https://github.com/utviklerno/musshic/graphs/contributors">
+  <img src="https://contrib.rocks/image?repo=utviklerno/musshic" alt="Contributors" />
+</a>
+
 Licensed under MIT.
