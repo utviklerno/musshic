@@ -1299,7 +1299,7 @@ impl App {
         entries.sort_by(|a, b| {
             b.is_dir
                 .cmp(&a.is_dir)
-                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+                .then_with(|| natural_cmp(&a.name, &b.name))
         });
         if path != self.browser.root {
             entries.insert(
@@ -4116,6 +4116,46 @@ fn spectrum_color(level: f32) -> ratatui::style::Color {
     )
 }
 
+/// Case-insensitive, numeric-aware comparison (`track 2` before `track 10`).
+fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+    let a = a.to_lowercase();
+    let b = b.to_lowercase();
+    let mut ai = 0;
+    let mut bi = 0;
+    while ai < a.len() && bi < b.len() {
+        let ac = a[ai..].chars().next().unwrap();
+        let bc = b[bi..].chars().next().unwrap();
+        if ac.is_ascii_digit() && bc.is_ascii_digit() {
+            let a_start = ai;
+            while ai < a.len() && a.as_bytes()[ai].is_ascii_digit() {
+                ai += 1;
+            }
+            let b_start = bi;
+            while bi < b.len() && b.as_bytes()[bi].is_ascii_digit() {
+                bi += 1;
+            }
+            let a_num = a[a_start..ai].trim_start_matches('0');
+            let b_num = b[b_start..bi].trim_start_matches('0');
+            let a_num = if a_num.is_empty() { "0" } else { a_num };
+            let b_num = if b_num.is_empty() { "0" } else { b_num };
+            match a_num.len().cmp(&b_num.len()) {
+                std::cmp::Ordering::Equal => match a_num.cmp(b_num) {
+                    std::cmp::Ordering::Equal => continue,
+                    other => return other,
+                },
+                other => return other,
+            }
+        } else {
+            if ac != bc {
+                return ac.cmp(&bc);
+            }
+            ai += ac.len_utf8();
+            bi += bc.len_utf8();
+        }
+    }
+    (a.len() - ai).cmp(&(b.len() - bi))
+}
+
 fn display_title(value: &str) -> String {
     value.replace('_', " ")
 }
@@ -4161,4 +4201,18 @@ fn centered_rect(percent_x: u16, percent_y: u16, area: Rect) -> Rect {
         ])
         .split(vertical[1]);
     horizontal[1]
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::natural_cmp;
+
+    #[test]
+    fn natural_sort_orders_numbers() {
+        assert_eq!(natural_cmp("track 2.mp3", "track 10.mp3"), std::cmp::Ordering::Less);
+        assert_eq!(natural_cmp("Track 1", "track 2"), std::cmp::Ordering::Less);
+        assert_eq!(natural_cmp("01 Intro", "02 Song"), std::cmp::Ordering::Less);
+        assert_eq!(natural_cmp("b", "A"), std::cmp::Ordering::Greater);
+    }
 }
