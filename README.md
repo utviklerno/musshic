@@ -242,6 +242,10 @@ Press `f` (or `F`) to open the ordering modal:
 - **Album title** — albums A–Z
 - **Artist** — artists → their albums → tracks
 
+Track lists sort naturally when titles begin with numbers, so `2 - Song` comes
+before `10 - Song` in both folders and filter track views. Playlists keep their
+saved order.
+
 The filter is a drill-down single list:
 
 - `Enter` on an artist shows its albums; `Enter` on an album shows its tracks

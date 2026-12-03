@@ -2267,17 +2267,7 @@ impl App {
                                 .unwrap_or(true)
                     })
                     .collect();
-                if mode == FilterMode::LastAdded {
-                    tracks.sort_by(|a, b| {
-                        b.mtime
-                            .partial_cmp(&a.mtime)
-                            .unwrap_or(std::cmp::Ordering::Equal)
-                    });
-                } else {
-                    tracks.sort_by(|a, b| {
-                        a.title.to_lowercase().cmp(&b.title.to_lowercase())
-                    });
-                }
+                tracks.sort_by(|a, b| natural_cmp(&a.title, &b.title));
                 songs = tracks
                     .into_iter()
                     .map(|track| Track {
@@ -4213,6 +4203,7 @@ mod tests {
         assert_eq!(natural_cmp("track 2.mp3", "track 10.mp3"), std::cmp::Ordering::Less);
         assert_eq!(natural_cmp("Track 1", "track 2"), std::cmp::Ordering::Less);
         assert_eq!(natural_cmp("01 Intro", "02 Song"), std::cmp::Ordering::Less);
+        assert_eq!(natural_cmp("10 - Track.mp3", "09 - Track.mp3"), std::cmp::Ordering::Greater);
         assert_eq!(natural_cmp("b", "A"), std::cmp::Ordering::Greater);
     }
 }
