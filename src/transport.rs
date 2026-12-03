@@ -184,9 +184,7 @@ impl Transport {
     pub fn ssh_process(&self, script: &str) -> Result<Command> {
         match &self.kind {
             Kind::Ssh { target, .. } => {
-                let mut cmd = ssh_base(target);
-                cmd.arg(script);
-                Ok(cmd)
+                Ok(ssh_script(target, script))
             }
             _ => bail!("remote processes require an SSH transport"),
         }
@@ -559,9 +557,7 @@ impl Transport {
                     .map(shell_quote)
                     .collect::<Vec<_>>()
                     .join(" ");
-                let mut cmd = ssh_base(target);
-                cmd.arg(line);
-                cmd
+                ssh_script(target, &line)
             }
         }
     }
@@ -836,6 +832,20 @@ pub fn shell_quote(value: &str) -> String {
     }
 }
 
+/// Prepended to every remote script. Non-interactive SSH sessions often get a
+/// minimal PATH (`/usr/bin:/bin` on Synology, no Homebrew or Nix paths), so a
+/// user-supplied `ffmpeg`/`ffprobe` in `~/.musshic/bin` takes precedence over,
+/// or fills in for, whatever the system provides.
+const REMOTE_PATH_PREFIX: &str = "PATH=\"$HOME/.musshic/bin:$PATH\"; export PATH; ";
+
+/// Build an SSH command that runs `script` on `target` with
+/// `~/.musshic/bin` first on PATH.
+fn ssh_script(target: &str, script: &str) -> Command {
+    let mut cmd = ssh_base(target);
+    cmd.arg(format!("{REMOTE_PATH_PREFIX}{script}"));
+    cmd
+}
+
 fn ssh_base(target: &str) -> Command {
     let mut cmd = Command::new("ssh");
     cmd.args([
@@ -852,8 +862,7 @@ fn ssh_base(target: &str) -> Command {
 }
 
 fn remote_run(target: &str, script: &str, input: Option<&[u8]>) -> Result<Output> {
-    let mut cmd = ssh_base(target);
-    cmd.arg(script);
+    let mut cmd = ssh_script(target, script);
     cmd.stdin(if input.is_some() {
         Stdio::piped()
     } else {

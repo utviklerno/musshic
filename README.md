@@ -64,6 +64,25 @@ On a remote host used for **remote playback**:
 - a connected output (USB DAC, analog, or HDMI with a sink attached)
 - a helper binary compatible with the server’s architecture and libc
 
+### Tools outside the server’s default PATH
+
+Non-interactive SSH sessions usually get a minimal PATH (often just
+`/usr/bin:/bin`), so an `ffmpeg` installed under Homebrew, Nix, `/usr/local`
+or a NAS package directory is not found. Every remote command musshic runs
+puts `~/.musshic/bin` first on PATH, so tools placed there are used instead:
+
+```bash
+# on the server: link a tool that is installed but not on PATH
+ln -s /opt/homebrew/bin/ffprobe ~/.musshic/bin/ffprobe
+
+# or drop in a static build, which also replaces a system ffmpeg
+# that lacks codecs you need (some NAS builds have no AAC decoder)
+install -m700 ffmpeg ffprobe ~/.musshic/bin/
+```
+
+`musshic --host HOST selftest /path/to/track` shows whether probing and
+decoding work on that host.
+
 ## Build and install
 
 ```bash
