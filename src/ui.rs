@@ -1363,7 +1363,18 @@ impl App {
             return;
         }
 
-        match key.code {
+        // Enhanced keyboard protocols report Shift+L as lowercase 'l' plus
+        // SHIFT, which would otherwise trigger the plain 'l' binding.
+        let code = match key.code {
+            KeyCode::Char(c)
+                if key.modifiers.contains(KeyModifiers::SHIFT) && c.is_ascii_lowercase() =>
+            {
+                KeyCode::Char(c.to_ascii_uppercase())
+            }
+            code => code,
+        };
+
+        match code {
             KeyCode::Char('q') => self.should_quit = true,
             KeyCode::Esc => {
                 if self.filter.is_some() {
