@@ -10,7 +10,7 @@ use anyhow::{bail, Context, Result};
 use base64::Engine;
 use std::collections::HashMap;
 use std::fs;
-use std::io::Write;
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -283,15 +283,50 @@ impl Transport {
 
     /// Recursively list audio files below `path`, for the library filter.
     pub fn walk_files(&self, path: &str) -> Result<Vec<WalkedFile>> {
+        self.walk_files_with_progress(path, |_| {})
+    }
+
+    /// Same as `walk_files`, but reports the number of files found so far.
+    pub fn walk_files_with_progress<F: FnMut(usize)>(
+        &self,
+        path: &str,
+        mut progress: F,
+    ) -> Result<Vec<WalkedFile>> {
         match &self.kind {
             Kind::Local { .. } => {
                 let mut files = Vec::new();
-                walk_local(Path::new(path), &mut files)?;
+                walk_local(Path::new(path), &mut files, &mut progress)?;
+                progress(files.len());
                 Ok(files)
             }
             Kind::Ssh { .. } => {
-                let out = self.agent_checked(&["walk", path])?;
-                parse_walk(&String::from_utf8_lossy(&out))
+                let script = format!(
+                    "\"$HOME/.musshic/agent.sh\" walk {}",
+                    shell_quote(path)
+                );
+                let mut cmd = self.ssh_process(&script)?;
+                cmd.stdin(Stdio::null())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::null());
+                let mut child = cmd.spawn().context("starting remote walk")?;
+                let stdout = child.stdout.take().context("walk stdout unavailable")?;
+                let reader = BufReader::new(stdout);
+                let mut files = Vec::new();
+                for line in reader.lines() {
+                    let line = line?;
+                    if let Some(file) = parse_walk_line(&line) {
+                        files.push(file);
+                        if files.len() % 50 == 0 {
+                            progress(files.len());
+                        }
+                    }
+                }
+                progress(files.len());
+                let status = child.wait().context("waiting for remote walk")?;
+                if !status.success() {
+                    bail!("remote walk failed ({status})");
+                }
+                Ok(files)
             }
         }
     }
@@ -665,7 +700,11 @@ fn list_dir_local(path: &str) -> Result<Vec<Entry>> {
     Ok(entries)
 }
 
-fn walk_local(dir: &Path, out: &mut Vec<WalkedFile>) -> Result<()> {
+fn walk_local(
+    dir: &Path,
+    out: &mut Vec<WalkedFile>,
+    progress: &mut dyn FnMut(usize),
+) -> Result<()> {
     let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(_) => return Ok(()),
@@ -681,7 +720,7 @@ fn walk_local(dir: &Path, out: &mut Vec<WalkedFile>) -> Result<()> {
         };
         let path = entry.path();
         if file_type.is_dir() {
-            walk_local(&path, out)?;
+            walk_local(&path, out, progress)?;
         } else if file_type.is_file() && crate::playlist::is_audio(&name) {
             let meta = match entry.metadata() {
                 Ok(meta) => meta,
@@ -698,38 +737,33 @@ fn walk_local(dir: &Path, out: &mut Vec<WalkedFile>) -> Result<()> {
                 mtime,
                 size: meta.len(),
             });
+            if out.len() % 100 == 0 {
+                progress(out.len());
+            }
         }
     }
     Ok(())
 }
 
-fn parse_walk(text: &str) -> Result<Vec<WalkedFile>> {
-    let mut files = Vec::new();
-    for line in text.lines() {
-        if line.trim().is_empty() {
-            continue;
-        }
-        let parts: Vec<&str> = line.splitn(4, '\t').collect();
-        let (mtime, size, path) = if parts.len() >= 4 && parts[2] == "B" {
-            let path = decode_b64(parts[3])?;
-            (parts[0], parts[1], path)
-        } else if parts.len() >= 3 {
-            (
-                parts[0],
-                parts[1],
-                parts[2..].join("\t"),
-            )
-        } else {
-            continue;
-        };
-        let mtime = mtime.parse::<f64>().unwrap_or(0.0);
-        let size = size.parse::<u64>().unwrap_or(0);
-        if path.is_empty() {
-            continue;
-        }
-        files.push(WalkedFile { path, mtime, size });
+fn parse_walk_line(line: &str) -> Option<WalkedFile> {
+    if line.trim().is_empty() {
+        return None;
     }
-    Ok(files)
+    let parts: Vec<&str> = line.splitn(4, '\t').collect();
+    let (mtime, size, path) = if parts.len() >= 4 && parts[2] == "B" {
+        let path = decode_b64(parts[3]).ok()?;
+        (parts[0], parts[1], path)
+    } else if parts.len() >= 3 {
+        (parts[0], parts[1], parts[2..].join("\t"))
+    } else {
+        return None;
+    };
+    let mtime = mtime.parse::<f64>().unwrap_or(0.0);
+    let size = size.parse::<u64>().unwrap_or(0);
+    if path.is_empty() {
+        return None;
+    }
+    Some(WalkedFile { path, mtime, size })
 }
 
 fn parse_listing(dir: &str, text: &str) -> Result<Vec<Entry>> {    let mut entries = Vec::new();

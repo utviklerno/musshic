@@ -217,7 +217,7 @@ Liked albums open the album folder, with Back returning to the liked list.
 
 ## Filter
 
-Press `f` to open the ordering modal:
+Press `f` (or `F`) to open the ordering modal:
 
 - **Last added** — albums ordered by their newest track
 - **Album title** — albums A–Z
@@ -229,7 +229,9 @@ The filter is a drill-down single list:
 - `Enter` on a track plays the displayed track list
 - `Backspace` / `←` goes back one level; `Esc` leaves the filter
 - `Shift+L/R` works on album rows and track rows
-- `r` re-walks the library index
+- `R` in the ordering modal rescans the library index, showing a live file
+  count while it works
+- `r` refreshes the current view or reindexes the filter
 
 Artist and album come from the folder layout:
 
@@ -458,7 +460,7 @@ the same directory.
 | `+` / `-` | volume |
 | `Shift+L` | like track or album |
 | `Shift+R` | unlike track or album |
-| `f` | filter (artist / album / last added) |
+| `f` / `F` | filter (artist / album / last added) |
 | `P` | playlists |
 | `m` | menu (remote play, filter, resources, playlists, help, quit) |
 | `s` / `S` | save visible list / save as |

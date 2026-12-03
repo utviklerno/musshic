@@ -312,6 +312,10 @@ struct App {
     index_loading: bool,
     index_tx: mpsc::Sender<IndexResult>,
     index_rx: mpsc::Receiver<IndexResult>,
+    index_progress: usize,
+    index_progress_tx: mpsc::Sender<usize>,
+    index_progress_rx: mpsc::Receiver<usize>,
+    spinner: u64,
     spectrum: Spectrum,
     visualizer: bool,
     volume: f32,
@@ -550,6 +554,7 @@ impl App {
         let (duration_tx, duration_rx) = mpsc::channel();
         let (remote_tx, remote_rx) = mpsc::channel();
         let (index_tx, index_rx) = mpsc::channel();
+        let (index_progress_tx, index_progress_rx) = mpsc::channel();
         let visualizer = cfg.ui.visualizer != "off";
         Self {
             transport,
@@ -580,6 +585,10 @@ impl App {
             index_loading: false,
             index_tx,
             index_rx,
+            index_progress: 0,
+            index_progress_tx,
+            index_progress_rx,
+            spinner: 0,
             spectrum: Spectrum::new(64),
             visualizer,
             volume,
@@ -629,6 +638,10 @@ impl App {
     }
 
     fn tick(&mut self) {
+        self.spinner = self.spinner.wrapping_add(1);
+        while let Ok(count) = self.index_progress_rx.try_recv() {
+            self.index_progress = count;
+        }
         if let Some(deadline) = self.shift_until {
             if Instant::now() >= deadline {
                 self.shift_held = false;
@@ -654,6 +667,7 @@ impl App {
             self.index_loading = false;
             match result {
                 Ok((root, cached, index)) => {
+                    self.index_progress = 0;
                     let count = index.len();
                     self.index_root = root;
                     self.library_index = Some(index);
@@ -672,6 +686,7 @@ impl App {
                 }
                 Err(err) => {
                     self.refresh_pending = false;
+                    self.index_progress = 0;
                     self.set_error(err);
                 }
             }
@@ -1440,7 +1455,7 @@ impl App {
             KeyCode::Char('-') | KeyCode::Char('_') => self.change_volume(-0.05),
             KeyCode::Char('L') => self.like_selected(),
             KeyCode::Char('R') => self.unlike_selected(),
-            KeyCode::Char('f') => self.open_filter_modal(),
+            KeyCode::Char('f') | KeyCode::Char('F') => self.open_filter_modal(),
             KeyCode::Char('r') => {
                 if self.filter.is_some() {
                     self.refresh_pending = true;
@@ -1523,6 +1538,13 @@ impl App {
                 }
                 KeyCode::Char('G') => {
                     self.popup = Some(Popup::Filter { selected: 2 });
+                }
+                KeyCode::Char('R') | KeyCode::Char('r') => {
+                    if !self.index_loading {
+                        self.refresh_pending = true;
+                        self.request_index(true);
+                    }
+                    self.popup = Some(Popup::Filter { selected });
                 }
                 KeyCode::Enter => {
                     self.apply_filter_mode(FilterMode::from_index(selected));
@@ -2099,16 +2121,27 @@ impl App {
             return;
         }
         self.index_loading = true;
+        self.index_progress = 0;
         self.index_root = root.clone();
-        self.set_status("indexing library…");
+        self.set_status(if refresh {
+            "rescanning library…"
+        } else {
+            "indexing library…"
+        });
         let tx = self.index_tx.clone();
+        let progress_tx = self.index_progress_tx.clone();
         let transport = self.transport.clone();
         let label = self.transport.label.clone();
         thread::spawn(move || {
+            let walk = |transport: &Transport, root: &str| {
+                transport.walk_files_with_progress(root, |count| {
+                    let _ = progress_tx.send(count);
+                })
+            };
             let (files, cached) = if !refresh {
                 match library::load_cache(&label, &root) {
                     Some(files) => (files, true),
-                    None => match transport.walk_files(&root) {
+                    None => match walk(&transport, &root) {
                         Ok(files) => (files, false),
                         Err(err) => {
                             let _ = tx.send(Err(format!("{err:#}")));
@@ -2117,7 +2150,7 @@ impl App {
                     },
                 }
             } else {
-                match transport.walk_files(&root) {
+                match walk(&transport, &root) {
                     Ok(files) => (files, false),
                     Err(err) => {
                         let _ = tx.send(Err(format!("{err:#}")));
@@ -3623,9 +3656,14 @@ impl App {
                     ("Album title", "albums A–Z"),
                     ("Artist", "artists with albums nested beneath"),
                 ];
+                let mut constraints = vec![Constraint::Min(1)];
+                if self.index_loading {
+                    constraints.push(Constraint::Length(1));
+                }
+                constraints.push(Constraint::Length(1));
                 let layout = Layout::default()
                     .direction(Direction::Vertical)
-                    .constraints(vec![Constraint::Min(1), Constraint::Length(1)])
+                    .constraints(constraints)
                     .split(inner);
                 let items: Vec<ListItem> = options
                     .iter()
@@ -3654,12 +3692,28 @@ impl App {
                 state.select(Some(selected));
                 *state.offset_mut() = centered_offset(selected, options.len(), visible);
                 frame.render_stateful_widget(list, layout[0], &mut state);
+                let mut footer_index = 1;
+                if self.index_loading {
+                    let spinner = ["|", "/", "-", "\\"]
+                        [(self.spinner as usize / 4) % 4];
+                    frame.render_widget(
+                        Paragraph::new(Span::styled(
+                            format!(
+                                " {spinner} rescanning inventory… {} files",
+                                self.index_progress
+                            ),
+                            Style::default().fg(self.theme.accent),
+                        )),
+                        layout[1],
+                    );
+                    footer_index = 2;
+                }
                 frame.render_widget(
                     Paragraph::new(Span::styled(
-                        " enter apply · j/k move · esc close",
+                        " enter apply · R rescan · j/k move · esc close",
                         Style::default().fg(self.theme.dim),
                     )),
-                    layout[1],
+                    layout[footer_index],
                 );
             }
             Popup::Menu { selected } => {
@@ -3927,7 +3981,8 @@ impl App {
                     Line::from("+ / -            volume"),
                     Line::from("Shift+L          like track / album"),
                     Line::from("Shift+R          unlike track / album"),
-                    Line::from("f                filter the library (artist/album/last added)"),
+                    Line::from("f / F            filter the library (artist/album/last added)"),
+                    Line::from("R (in filter)    rescan library index (shows progress)"),
                     Line::from("P                playlists"),
                     Line::from("m                menu (remote play, resources, playlists)"),
                     Line::from("s / S            save current list / save as"),
