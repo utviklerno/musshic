@@ -3617,7 +3617,6 @@ impl App {
             .highlight_style(
                 Style::default()
                     .bg(self.theme.selection)
-                    .fg(self.theme.fg)
                     .add_modifier(Modifier::BOLD),
             )
             .highlight_symbol(" ")
@@ -3722,7 +3721,6 @@ impl App {
                 .highlight_style(
                     Style::default()
                         .bg(self.theme.selection)
-                        .fg(self.theme.fg)
                         .add_modifier(Modifier::BOLD),
                 )
                 .highlight_symbol(" ");
@@ -3779,7 +3777,6 @@ impl App {
             .highlight_style(
                 Style::default()
                     .bg(self.theme.selection)
-                    .fg(self.theme.fg)
                     .add_modifier(Modifier::BOLD),
             )
             .highlight_symbol(" ");
