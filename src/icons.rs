@@ -12,10 +12,14 @@ use std::process::Command;
 #[derive(Debug, Clone, Copy)]
 pub struct Icons {
     pub nerd: bool,
-    /// Single-cell heart used at the far right of a track row.
+    /// Filled heart used for favourites.
     pub heart: &'static str,
-    /// Heart followed by a space, for the left marker column.
+    /// Outlined heart used when a row is not a favourite.
+    pub heart_off: &'static str,
+    /// Filled heart followed by a space, for the left marker column.
     pub heart_cell: &'static str,
+    /// Outlined heart followed by a space, for the left marker column.
+    pub heart_cell_off: &'static str,
     /// Four-column icon cell for folders.
     pub folder_cell: &'static str,
     /// Four-column icon cell for tracks.
@@ -46,9 +50,11 @@ impl Icons {
             Self {
                 nerd,
                 heart: "\u{f004}",
+                heart_off: "\u{eb05}",
                 heart_cell: "\u{f004} ",
-                folder_cell: "\u{f07b}   ",
-                track_cell: "\u{f001}   ",
+                heart_cell_off: "\u{eb05} ",
+                folder_cell: "\u{ea83}   ",
+                track_cell: "\u{ec1b}   ",
                 play: "\u{f04b} ",
                 pause: "\u{f04c} ",
                 stop: "\u{f04d} ",
@@ -60,7 +66,9 @@ impl Icons {
             Self {
                 nerd,
                 heart: "\u{2665}",
+                heart_off: "\u{2661}",
                 heart_cell: "\u{2665} ",
+                heart_cell_off: "\u{2661} ",
                 folder_cell: "\u{25b8}   ",
                 track_cell: "\u{1f3b5}  ",
                 play: "\u{25b6} ",
@@ -210,7 +218,9 @@ mod tests {
         let icons = Icons::new(false);
         for cell in [
             icons.heart,
+            icons.heart_off,
             icons.heart_cell,
+            icons.heart_cell_off,
             icons.folder_cell,
             icons.track_cell,
             icons.play,
@@ -235,7 +245,8 @@ mod tests {
     fn nerd_icons_use_the_private_use_area() {
         let icons = Icons::new(true);
         assert_eq!(icons.heart, "\u{f004}");
-        assert_eq!(icons.folder_cell.chars().next(), Some('\u{f07b}'));
-        assert_eq!(icons.track_cell.chars().next(), Some('\u{f001}'));
+        assert_eq!(icons.heart_off, "\u{eb05}");
+        assert_eq!(icons.folder_cell.chars().next(), Some('\u{ea83}'));
+        assert_eq!(icons.track_cell.chars().next(), Some('\u{ec1b}'));
     }
 }

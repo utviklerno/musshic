@@ -3431,6 +3431,14 @@ impl App {
         self.draw_popup(frame, area);
     }
 
+    fn heart_color(&self, liked: bool) -> ratatui::style::Color {
+        if liked {
+            HEART_LIKED
+        } else {
+            self.theme.dim
+        }
+    }
+
     fn draw_header(&self, frame: &mut Frame, area: Rect) {
         let mut spans = vec![
             Span::styled(
@@ -3646,7 +3654,11 @@ impl App {
                     } else {
                         self.likes.is_song_liked(&entry.path)
                     };
-                let heart = if liked { self.icons.heart_cell } else { "  " };
+                let heart = if liked {
+                    self.icons.heart_cell
+                } else {
+                    self.icons.heart_cell_off
+                };
                 if entry.is_dir {
                     let name = if is_virtual(&entry.path)
                         || self.browser.cwd == LIKED_ALBUMS_URI
@@ -3656,7 +3668,7 @@ impl App {
                         format!("{}/", display_title(&entry.name))
                     };
                     ListItem::new(Line::from(vec![
-                        Span::styled(heart, Style::default().fg(self.theme.error)),
+                        Span::styled(heart, Style::default().fg(self.heart_color(liked))),
                         Span::styled(self.icons.folder_cell, Style::default().fg(self.theme.dim)),
                         Span::styled(name, Style::default().fg(self.theme.accent)),
                     ]))
@@ -3666,7 +3678,11 @@ impl App {
                         .get(&self.duration_key(&entry.path))
                         .map(|seconds| format_time(*seconds))
                         .unwrap_or_else(|| "--:--".into());
-                    let heart_glyph = self.icons.heart;
+                    let heart_glyph = if liked {
+                        self.icons.heart
+                    } else {
+                        self.icons.heart_off
+                    };
                     // 2 leading spaces, a 4-column icon, then name.
                     let left_width = 6;
                     // 7 for the duration, three spaces, one for the heart.
@@ -3691,11 +3707,7 @@ impl App {
                         Span::raw("   "),
                         Span::styled(
                             heart_glyph,
-                            Style::default().fg(if liked {
-                                ratatui::style::Color::Rgb(0x99, 0x22, 0x22)
-                            } else {
-                                self.theme.dim
-                            }),
+                            Style::default().fg(self.heart_color(liked)),
                         ),
                     ]))
                 }
@@ -3780,8 +3792,12 @@ impl App {
                         .unwrap_or_else(|| "--:--".into());
                     ListItem::new(Line::from(vec![
                         Span::styled(
-                            if liked { self.icons.heart_cell } else { "  " },
-                            Style::default().fg(self.theme.error),
+                            if liked {
+                                self.icons.heart_cell
+                            } else {
+                                self.icons.heart_cell_off
+                            },
+                            Style::default().fg(self.heart_color(liked)),
                         ),
                         Span::styled(
                             format!("{:>3} ", index + 1),
@@ -3851,8 +3867,12 @@ impl App {
                     .unwrap_or(false);
                 ListItem::new(Line::from(vec![
                     Span::styled(
-                        if liked { self.icons.heart_cell } else { "  " },
-                        Style::default().fg(self.theme.error),
+                        if liked {
+                            self.icons.heart_cell
+                        } else {
+                            self.icons.heart_cell_off
+                        },
+                        Style::default().fg(self.heart_color(liked)),
                     ),
                     Span::styled(self.icons.folder_cell, Style::default().fg(self.theme.dim)),
                     Span::styled(
@@ -4630,6 +4650,7 @@ fn level_artist(level: &FilterLevel) -> String {
     }
 }
 
+const HEART_LIKED: ratatui::style::Color = ratatui::style::Color::Rgb(0x99, 0x22, 0x22);
 const HINT_KEY_BG: ratatui::style::Color = ratatui::style::Color::Rgb(0x33, 0x33, 0x33);
 const HINT_DESC_BG: ratatui::style::Color = ratatui::style::Color::Rgb(0x11, 0x11, 0x11);
 const HINT_FG: ratatui::style::Color = ratatui::style::Color::Rgb(0xee, 0xee, 0xee);
