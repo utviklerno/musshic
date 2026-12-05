@@ -18,6 +18,7 @@ use crate::mpris::{MediaCommand, MediaControls, MediaSnapshot};
 use crate::player::{Player, PlayerEvent};
 use crate::playlist;
 use crate::remote::{self, CompatState, RemoteCompat, RemoteSession};
+use crate::search::{self, SearchIndex};
 use crate::spectrum::Spectrum;
 use crate::theme::Theme;
 use crate::transport::{Entry, PathKind, Transport};
@@ -262,14 +263,9 @@ struct FilterView {
     stack: Vec<FilterSnapshot>,
 }
 
-struct SearchBackup {
-    entries: Option<Vec<Entry>>,
-    rows: Option<Vec<FilterRow>>,
-    songs: Option<Vec<Track>>,
-    selected: usize,
-}
 
 type IndexResult = Result<(String, bool, LibraryIndex), String>;
+type SearchResult = (String, Result<SearchIndex, String>);
 
 #[derive(Clone)]
 enum Popup {
@@ -277,7 +273,7 @@ enum Popup {
     Resources { selected: usize },
     Menu { selected: usize },
     Filter { selected: usize },
-    Search { query: String },
+    Fuzzy { query: String },
     SaveAs { input: String },
     AddResource {
         name: String,
@@ -315,8 +311,19 @@ struct App {
     remote_levels: Vec<f32>,
     remote_peaks: Vec<f32>,
     filter: Option<FilterView>,
-    search_backup: Option<SearchBackup>,
-    search_query: String,
+    search_index: Option<SearchIndex>,
+    search_root: String,
+    search_root_name: String,
+    search_loading: bool,
+    search_progress: usize,
+    search_tx: mpsc::Sender<SearchResult>,
+    search_rx: mpsc::Receiver<SearchResult>,
+    search_progress_tx: mpsc::Sender<usize>,
+    search_progress_rx: mpsc::Receiver<usize>,
+    fuzzy_query: String,
+    fuzzy_results: Vec<usize>,
+    fuzzy_selected: usize,
+    pending_play: Option<String>,
     library_index: Option<LibraryIndex>,
     index_root: String,
     index_loading: bool,
@@ -562,6 +569,8 @@ impl App {
         }
         let (list_tx, list_rx) = mpsc::channel();
         let (duration_tx, duration_rx) = mpsc::channel();
+        let (search_tx, search_rx) = mpsc::channel();
+        let (search_progress_tx, search_progress_rx) = mpsc::channel();
         let (remote_tx, remote_rx) = mpsc::channel();
         let (index_tx, index_rx) = mpsc::channel();
         let (index_progress_tx, index_progress_rx) = mpsc::channel();
@@ -590,8 +599,19 @@ impl App {
             remote_levels: Vec::new(),
             remote_peaks: Vec::new(),
             filter: None,
-            search_backup: None,
-            search_query: String::new(),
+            search_index: None,
+            search_root: String::new(),
+            search_root_name: String::new(),
+            search_loading: false,
+            search_progress: 0,
+            search_tx,
+            search_rx,
+            search_progress_tx,
+            search_progress_rx,
+            fuzzy_query: String::new(),
+            fuzzy_results: Vec::new(),
+            fuzzy_selected: 0,
+            pending_play: None,
             library_index: None,
             index_root: String::new(),
             index_loading: false,
@@ -673,6 +693,22 @@ impl App {
                     let key = self.duration_key(&path);
                     self.durations.insert(key, seconds);
                 }
+            }
+        }
+        while let Ok(count) = self.search_progress_rx.try_recv() {
+            self.search_progress = count;
+        }
+        while let Ok((root, result)) = self.search_rx.try_recv() {
+            if root != self.search_root {
+                continue;
+            }
+            self.search_loading = false;
+            match result {
+                Ok(index) => {
+                    self.search_index = Some(index);
+                    self.recompute_fuzzy();
+                }
+                Err(err) => self.set_error(err),
             }
         }
         while let Ok(result) = self.index_rx.try_recv() {
@@ -938,7 +974,6 @@ impl App {
     }
 
     fn go_home(&mut self) {
-        self.discard_search();
         self.filter = None;
         self.filter_return = None;
         self.playlist_view = None;
@@ -1036,7 +1071,6 @@ impl App {
     }
 
     fn navigate_virtual(&mut self, uri: &str, title: &str) {
-        self.discard_search();
         self.push_history();
         self.filter = None;
         self.filter_return = None;
@@ -1097,7 +1131,6 @@ impl App {
     }
 
     fn restore_nav(&mut self, nav: NavState) {
-        self.discard_search();
         self.filter = None;
         self.filter_return = None;
         self.playlist_view = nav.playlist;
@@ -1131,7 +1164,6 @@ impl App {
     }
 
     fn open_album_folder(&mut self, path: &str) {
-        self.discard_search();
         let index = match self.resource_index_for_path(path) {
             Some(index) => index,
             None => {
@@ -1223,7 +1255,6 @@ impl App {
     }
 
     fn open_resource(&mut self, index: usize) {
-        self.discard_search();
         let resource = match self.cfg.library.resources.get(index) {
             Some(resource) => resource.clone(),
             None => return,
@@ -1248,7 +1279,6 @@ impl App {
     }
 
     fn enter_dir(&mut self, path: String) {
-        self.discard_search();
         match self.transport.canonical_dir(&path) {
             Ok(real) => {
                 let root = self.browser.root.trim_end_matches('/').to_string();
@@ -1264,7 +1294,6 @@ impl App {
     }
 
     fn reload(&mut self) {
-        self.discard_search();
         if is_virtual(&self.browser.cwd) {
             self.load_virtual_list();
             return;
@@ -1279,10 +1308,12 @@ impl App {
     }
 
     fn refresh_inventory(&mut self) {
-        self.discard_search();
         self.dir_cache.clear();
         self.library_index = None;
         self.index_root.clear();
+        self.search_index = None;
+        self.search_root.clear();
+        self.fuzzy_results.clear();
         self.refresh_pending = true;
         if self.filter.is_some() {
             self.set_status("refreshing inventory…");
@@ -1307,6 +1338,7 @@ impl App {
             }
             Err(err) => {
                 self.pending_select = None;
+                self.pending_play = None;
                 self.refresh_pending = false;
                 self.set_error(err);
             }
@@ -1351,6 +1383,17 @@ impl App {
             .take()
             .map(|selected| selected.min(self.browser.entries.len().saturating_sub(1)))
             .unwrap_or(default);
+        if let Some(path) = self.pending_play.take() {
+            if let Some(index) = self
+                .browser
+                .entries
+                .iter()
+                .position(|entry| !entry.is_dir && entry.path == path)
+            {
+                self.browser.selected = index;
+                self.play_from_browser(&path);
+            }
+        }
         self.request_durations_for_entries();
         if self.refresh_pending {
             self.refresh_pending = false;
@@ -1395,10 +1438,7 @@ impl App {
         match code {
             KeyCode::Char('q') => self.should_quit = true,
             KeyCode::Esc => {
-                if self.search_backup.is_some() {
-                    self.clear_search();
-                    self.set_status("search cleared");
-                } else if self.filter.is_some() {
+                if self.filter.is_some() {
                     self.exit_filter();
                 } else {
                     self.status = None;
@@ -1519,7 +1559,7 @@ impl App {
                     input: String::new(),
                 })
             }
-            KeyCode::Char('?') | KeyCode::F(1) => self.open_search(),
+            KeyCode::Char('?') | KeyCode::F(1) => self.open_fuzzy_search(),
             KeyCode::F(10) => self.popup = Some(Popup::Help),
             _ => {}
         }
@@ -1542,17 +1582,46 @@ impl App {
             None => return,
         };
         match popup {
-            Popup::Search { mut query } => match key.code {
+            Popup::Fuzzy { mut query } => match key.code {
                 KeyCode::Esc => {
-                    self.clear_search();
-                    self.set_status("search cleared");
+                    self.popup = None;
                 }
-                KeyCode::Enter => self.finish_search(),
+                KeyCode::Enter => self.activate_fuzzy(),
+                KeyCode::Up => {
+                    self.fuzzy_selected = self.fuzzy_selected.saturating_sub(1);
+                    self.popup = Some(Popup::Fuzzy { query });
+                }
+                KeyCode::Down => {
+                    if !self.fuzzy_results.is_empty() {
+                        self.fuzzy_selected =
+                            (self.fuzzy_selected + 1).min(self.fuzzy_results.len() - 1);
+                    }
+                    self.popup = Some(Popup::Fuzzy { query });
+                }
+                KeyCode::PageUp => {
+                    self.fuzzy_selected = self.fuzzy_selected.saturating_sub(10);
+                    self.popup = Some(Popup::Fuzzy { query });
+                }
+                KeyCode::PageDown => {
+                    if !self.fuzzy_results.is_empty() {
+                        self.fuzzy_selected = (self.fuzzy_selected + 10)
+                            .min(self.fuzzy_results.len() - 1);
+                    }
+                    self.popup = Some(Popup::Fuzzy { query });
+                }
+                KeyCode::Char('r') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    if !self.search_loading {
+                        let root = self.search_root.clone();
+                        let name = self.search_root_name.clone();
+                        self.start_search_index(root, name, true);
+                    }
+                    self.popup = Some(Popup::Fuzzy { query });
+                }
                 KeyCode::Backspace | KeyCode::Char('\u{7f}') => {
                     query.pop();
-                    self.search_query = query.clone();
-                    self.apply_search();
-                    self.popup = Some(Popup::Search { query });
+                    self.fuzzy_query = query.clone();
+                    self.recompute_fuzzy();
+                    self.popup = Some(Popup::Fuzzy { query });
                 }
                 KeyCode::Char(c) if !c.is_control() => {
                     query.push(if key.modifiers.contains(KeyModifiers::SHIFT) {
@@ -1560,11 +1629,11 @@ impl App {
                     } else {
                         c
                     });
-                    self.search_query = query.clone();
-                    self.apply_search();
-                    self.popup = Some(Popup::Search { query });
+                    self.fuzzy_query = query.clone();
+                    self.recompute_fuzzy();
+                    self.popup = Some(Popup::Fuzzy { query });
                 }
-                _ => self.popup = Some(Popup::Search { query }),
+                _ => self.popup = Some(Popup::Fuzzy { query }),
             },
             Popup::Filter { mut selected } => match key.code {
                 KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('f') => {}
@@ -2111,146 +2180,120 @@ impl App {
         self.set_status(format!("volume {:.0}%", self.volume * 100.0));
     }
 
-    fn open_search(&mut self) {
+    fn search_target(&self) -> Option<(String, String)> {
+        if self.browser.has_root() {
+            return Some((self.browser.root.clone(), self.browser.root_name.clone()));
+        }
+        let index = self.cfg.library.default_index()?;
+        let resource = self.cfg.library.resources.get(index)?;
+        Some((
+            self.transport.expand(&resource.path),
+            resource.name.clone(),
+        ))
+    }
+
+    fn open_fuzzy_search(&mut self) {
         if self.popup.is_some() {
             return;
         }
-        if self.search_backup.is_none() {
-            let (entries, rows, songs, selected) = if let Some(filter) = &self.filter {
-                match &filter.level {
-                    FilterLevel::Tracks { .. } => (
-                        None,
-                        None,
-                        Some(filter.songs.clone()),
-                        filter.selected,
-                    ),
-                    _ => (None, Some(filter.rows.clone()), None, filter.selected),
-                }
-            } else {
-                (
-                    Some(self.browser.entries.clone()),
-                    None,
-                    None,
-                    self.browser.selected,
-                )
-            };
-            self.search_backup = Some(SearchBackup {
-                entries,
-                rows,
-                songs,
-                selected,
-            });
-            self.search_query.clear();
-        }
-        self.popup = Some(Popup::Search {
-            query: self.search_query.clone(),
-        });
-        self.apply_search();
-    }
-
-    fn apply_search(&mut self) {
-        let query = self.search_query.trim().to_lowercase();
-        let backup = match self.search_backup.as_ref() {
-            Some(backup) => backup,
-            None => return,
+        let (root, name) = match self.search_target() {
+            Some(target) => target,
+            None => {
+                self.set_error("add a library resource before searching");
+                return;
+            }
         };
 
-        if let Some(base) = &backup.entries {
-            self.browser.entries = if query.is_empty() {
-                base.clone()
+        if !self
+            .search_index
+            .as_ref()
+            .map(|index| index.root == root)
+            .unwrap_or(false)
+        {
+            if let Some(index) = search::load_cache(&self.transport.label, &root) {
+                self.search_root = root.clone();
+                self.search_root_name = name.clone();
+                self.search_index = Some(index);
             } else {
-                base.iter()
-                    .filter(|entry| {
-                        display_title(&entry.name).to_lowercase().contains(&query)
-                    })
-                    .cloned()
-                    .collect()
-            };
-            self.browser.selected = 0;
-        }
-        if let Some(base) = &backup.rows {
-            if let Some(filter) = &mut self.filter {
-                filter.rows = if query.is_empty() {
-                    base.clone()
-                } else {
-                    base.iter()
-                        .filter(|row| {
-                            display_title(&row.label).to_lowercase().contains(&query)
-                                || row.artist.to_lowercase().contains(&query)
-                        })
-                        .cloned()
-                        .collect()
-                };
-                filter.selected = 0;
+                self.start_search_index(root, name, false);
             }
         }
-        if let Some(base) = &backup.songs {
-            if let Some(filter) = &mut self.filter {
-                filter.songs = if query.is_empty() {
-                    base.clone()
-                } else {
-                    base.iter()
-                        .filter(|track| track.title.to_lowercase().contains(&query))
-                        .cloned()
-                        .collect()
-                };
-                filter.selected = 0;
-            }
-        }
+
+        self.fuzzy_query.clear();
+        self.fuzzy_selected = 0;
+        self.recompute_fuzzy();
+        self.popup = Some(Popup::Fuzzy {
+            query: String::new(),
+        });
     }
 
-    fn finish_search(&mut self) {
-        self.popup = None;
-        if self.search_query.trim().is_empty() {
-            self.clear_search();
+    fn start_search_index(&mut self, root: String, name: String, force: bool) {
+        if self.search_loading {
             return;
         }
-        self.apply_search();
-        let count = if let Some(backup) = &self.search_backup {
-            if backup.entries.is_some() {
-                self.browser.entries.len()
-            } else if backup.rows.is_some() {
-                self.filter.as_ref().map(|f| f.rows.len()).unwrap_or(0)
-            } else {
-                self.filter.as_ref().map(|f| f.songs.len()).unwrap_or(0)
-            }
-        } else {
-            0
-        };
-        self.set_status(format!(
-            "search \"{}\" — {} result(s), Esc clears",
-            self.search_query, count
-        ));
-    }
-
-    fn clear_search(&mut self) {
-        self.popup = None;
-        self.search_query.clear();
-        if let Some(backup) = self.search_backup.take() {
-            if let Some(entries) = backup.entries {
-                self.browser.selected = backup
-                    .selected
-                    .min(entries.len().saturating_sub(1));
-                self.browser.entries = entries;
-            }
-            if let Some(rows) = backup.rows {
-                if let Some(filter) = &mut self.filter {
-                    filter.selected = backup.selected.min(rows.len().saturating_sub(1));
-                    filter.rows = rows;
-                }
-            }
-            if let Some(songs) = backup.songs {
-                if let Some(filter) = &mut self.filter {
-                    filter.selected = backup.selected.min(songs.len().saturating_sub(1));
-                    filter.songs = songs;
-                }
-            }
+        self.search_root = root.clone();
+        self.search_root_name = name;
+        self.search_loading = true;
+        self.search_progress = 0;
+        if force {
+            self.search_index = None;
+            self.fuzzy_results.clear();
         }
+
+        let tx = self.search_tx.clone();
+        let progress_tx = self.search_progress_tx.clone();
+        let transport = self.transport.clone();
+        let label = self.transport.label.clone();
+        thread::spawn(move || {
+            if !force {
+                if let Some(index) = search::load_cache(&label, &root) {
+                    let _ = tx.send((root, Ok(index)));
+                    return;
+                }
+            }
+            let tree = match transport.walk_tree_with_progress(&root, |count| {
+                let _ = progress_tx.send(count);
+            }) {
+                Ok(tree) => tree,
+                Err(err) => {
+                    let _ = tx.send((root, Err(format!("{err:#}"))));
+                    return;
+                }
+            };
+            let index = SearchIndex::build(&root, tree);
+            search::save_cache(&label, &index);
+            let _ = tx.send((root, Ok(index)));
+        });
     }
 
-    fn discard_search(&mut self) {
-        self.search_backup = None;
-        self.search_query.clear();
+    fn recompute_fuzzy(&mut self) {
+        self.fuzzy_selected = 0;
+        self.fuzzy_results = match &self.search_index {
+            Some(index) => search::search(index, &self.fuzzy_query, 250),
+            None => Vec::new(),
+        };
+    }
+
+    fn activate_fuzzy(&mut self) {
+        let entry = match (&self.search_index, self.fuzzy_results.get(self.fuzzy_selected)) {
+            (Some(index), Some(position)) => match index.entries.get(*position) {
+                Some(entry) => entry.clone(),
+                None => return,
+            },
+            _ => return,
+        };
+        self.popup = None;
+        self.fuzzy_results.clear();
+        if entry.is_dir {
+            self.open_album_folder(&entry.path);
+        } else {
+            let parent = std::path::Path::new(&entry.path)
+                .parent()
+                .map(|parent| parent.to_string_lossy().to_string())
+                .unwrap_or_else(|| entry.path.clone());
+            self.pending_play = Some(entry.path.clone());
+            self.open_album_folder(&parent);
+        }
     }
 
     fn open_playlists(&mut self) {
@@ -2285,7 +2328,6 @@ impl App {
     }
 
     fn apply_filter_mode(&mut self, mode: FilterMode) {
-        self.discard_search();
         let root = self.browser.root.clone();
         if root.is_empty() {
             self.set_error("open a library before filtering");
@@ -2501,8 +2543,7 @@ impl App {
             None => return,
         };
         if !matches!(level, FilterLevel::Tracks { .. }) {
-            self.discard_search();
-        }
+            }
         match level.clone() {
             FilterLevel::Tracks { .. } => self.play_filter_song(),
             FilterLevel::Artists => {
@@ -2547,7 +2588,6 @@ impl App {
     }
 
     fn filter_back(&mut self) {
-        self.discard_search();
         let snapshot = self.filter.as_mut().and_then(|filter| filter.stack.pop());
         match snapshot {
             Some(snapshot) => {
@@ -2915,7 +2955,6 @@ impl App {
     }
 
     fn remove_resource(&mut self, index: usize) {
-        self.discard_search();
         if index >= self.cfg.library.resources.len() {
             return;
         }
@@ -2943,7 +2982,6 @@ impl App {
     }
 
     fn load_playlist(&mut self, name: &str) {
-        self.discard_search();
         match self.transport.read_playlist(name) {
             Ok(text) => {
                 let tracks: Vec<Track> = playlist::parse(&text)
@@ -3337,12 +3375,6 @@ impl App {
         if let Some(filter) = &self.filter {
             spans.push(Span::styled(
                 format!("filter: {} ", filter.mode.label().to_lowercase()),
-                Style::default().fg(self.theme.warn),
-            ));
-        }
-        if self.search_backup.is_some() && !self.search_query.is_empty() {
-            spans.push(Span::styled(
-                format!("search:{} ", self.search_query),
                 Style::default().fg(self.theme.warn),
             ));
         }
@@ -3863,17 +3895,6 @@ impl App {
             );
             return;
         }
-        if self.search_backup.is_some() && !self.search_query.is_empty() {
-            frame.render_widget(
-                Paragraph::new(Line::from(Span::styled(
-                    format!(" search \"{}\" · Esc clears the result", self.search_query),
-                    Style::default().fg(self.theme.warn),
-                )))
-                .style(Style::default().bg(self.theme.bg)),
-                area,
-            );
-            return;
-        }
         if let Some(status) = &self.status {
             let color = if status.error {
                 self.theme.error
@@ -3910,9 +3931,12 @@ impl App {
             Some(popup) => popup.clone(),
             None => return,
         };
-        if let Some(Popup::Search { query }) = &self.popup {
-            let width = area.width.saturating_sub(4).min(64).max(20);
-            let height = 3.min(area.height);
+        if let Some(Popup::Fuzzy { query }) = &self.popup {
+            let width = (area.width * 85 / 100)
+                .clamp(40, 120)
+                .min(area.width.saturating_sub(2));
+            let height = (area.height * 70 / 100)
+                .clamp(8, area.height.saturating_sub(2));
             let rect = Rect {
                 x: area.x + area.width.saturating_sub(width) / 2,
                 y: area.y + area.height.saturating_sub(height) / 2,
@@ -3923,17 +3947,95 @@ impl App {
             let block = Block::default()
                 .borders(ratatui::widgets::Borders::ALL)
                 .border_style(Style::default().fg(self.theme.accent))
-                .title(Span::styled(" search ", Style::default().fg(self.theme.accent)))
+                .title(Span::styled(
+                    format!(" search · {} ", self.fuzzy_results.len()),
+                    Style::default().fg(self.theme.accent),
+                ))
                 .style(Style::default().bg(self.theme.panel));
             let inner = block.inner(rect);
             frame.render_widget(block, rect);
+            let layout = Layout::default()
+                .direction(Direction::Vertical)
+                .constraints(vec![
+                    Constraint::Length(1),
+                    Constraint::Min(1),
+                    Constraint::Length(1),
+                ])
+                .split(inner);
             frame.render_widget(
                 Paragraph::new(Line::from(vec![
+                    Span::styled("▸ ", Style::default().fg(self.theme.accent)),
                     Span::styled(query.clone(), Style::default().fg(self.theme.fg)),
                     Span::styled("▌", Style::default().fg(self.theme.accent)),
                 ]))
                 .style(Style::default().bg(self.theme.panel)),
-                inner,
+                layout[0],
+            );
+            if let Some(index) = &self.search_index {
+                let items: Vec<ListItem> = self
+                    .fuzzy_results
+                    .iter()
+                    .filter_map(|position| index.entries.get(*position))
+                    .map(|entry| {
+                        let (icon, color, label) = if entry.is_dir {
+                            ("▸ ", self.theme.accent, format!("{}/", entry.rel))
+                        } else {
+                            ("♪ ", self.theme.fg, entry.rel.clone())
+                        };
+                        ListItem::new(Line::from(vec![
+                            Span::styled(icon, Style::default().fg(self.theme.dim)),
+                            Span::styled(label, Style::default().fg(color)),
+                        ]))
+                    })
+                    .collect();
+                if items.is_empty() {
+                    frame.render_widget(
+                        Paragraph::new(if self.search_loading {
+                            format!("scanning… {} entries", self.search_progress)
+                        } else {
+                            "no matches".to_string()
+                        })
+                        .style(Style::default().fg(self.theme.dim)),
+                        layout[1],
+                    );
+                } else {
+                    let list = List::new(items).highlight_style(
+                        Style::default()
+                            .bg(self.theme.selection)
+                            .fg(self.theme.fg)
+                            .add_modifier(Modifier::BOLD),
+                    );
+                    let mut state = ListState::default();
+                    state.select(Some(
+                        self.fuzzy_selected
+                            .min(self.fuzzy_results.len().saturating_sub(1)),
+                    ));
+                    *state.offset_mut() = centered_offset(
+                        self.fuzzy_selected,
+                        self.fuzzy_results.len(),
+                        layout[1].height as usize,
+                    );
+                    frame.render_stateful_widget(list, layout[1], &mut state);
+                }
+            } else {
+                let spinner = ["|", "/", "-", "\\"][(self.spinner as usize / 4) % 4];
+                frame.render_widget(
+                    Paragraph::new(format!(
+                        " {spinner} scanning library… {} entries",
+                        self.search_progress
+                    ))
+                    .style(Style::default().fg(self.theme.accent)),
+                    layout[1],
+                );
+            }
+            let footer = if self.search_loading {
+                format!(" scanning… {} entries · Ctrl+R rescan", self.search_progress)
+            } else {
+                " enter open · ↑/↓ move · esc close · Ctrl+R rescan".to_string()
+            };
+            frame.render_widget(
+                Paragraph::new(Span::styled(footer, Style::default().fg(self.theme.dim))),
+                layout[2],
             );
             return;
         }
@@ -3953,7 +4055,7 @@ impl App {
         frame.render_widget(block, rect);
 
         match popup {
-            Popup::Search { .. } => {}
+            Popup::Fuzzy { .. } => {}
             Popup::Filter { selected } => {
                 let current = self
                     .filter
@@ -4289,7 +4391,7 @@ impl App {
                     Line::from("+ / -            volume"),
                     Line::from("Shift+L          like track / album"),
                     Line::from("Shift+R          unlike track / album"),
-                    Line::from("F1               search the current list"),
+                    Line::from("F1               fuzzy search the library"),
                     Line::from("F10              in-app help"),
                     Line::from("?                search alias"),
                     Line::from("f / F            filter the library (artist/album/last added)"),

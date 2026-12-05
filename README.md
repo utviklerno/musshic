@@ -238,13 +238,25 @@ Liked albums open the album folder, with Back returning to the liked list.
 
 ## Searching
 
-Press `F1` (or `?`) to open a compact search field. The current list filters live as you
-type — albums, folders or tracks, depending on the view.
+Press `F1` (or `?`) for a global fuzzy search over the current library. It
+searches **folders and audio tracks**, with folders listed first and then
+tracks.
 
-- `Enter` leaves the search field and keeps the filtered result.
-- `Esc` clears the result and restores the full list.
-- `F1` (or `?`) again reopens the search with the current query.
-- `F10` (or Help in the `m` menu) opens the key reference.
+- Typing filters live; multiple words are matched together.
+- `↑` / `↓` (or PageUp/PageDown) move through results; `Enter` opens.
+- Opening a folder navigates to it.
+- Opening a track navigates to its album folder and plays the track.
+- `Esc` closes the search.
+- `Ctrl+R` inside the search rebuilds the index with a live progress count.
+
+The first search builds a tree index in the background and caches it in
+`$XDG_CACHE_HOME/musshic/tree-<host>-<hash>.tsv`. Later launches on the same
+workstation load the cache immediately; **Refresh inventory** or `Ctrl+R`
+rebuilds it after files change.
+
+Results are limited to the current library/resource, or the default resource
+when searching from Home. The overlay shows a spinner and entry count while
+indexing.
 
 ## Filter
 
@@ -502,9 +514,9 @@ the same directory.
 | `r` | refresh current listing / reindex filter (bypasses cache) |
 | `v` | toggle spectrum |
 | `g` / `G` | first / last entry |
-| `F1` | search the current list |
+| `F1` | fuzzy search the library |
 | `F10` | in-app help |
-| `?` | search alias |
+| `?` | search alias (F1) |
 | `q` | quit |
 
 Holding Shift replaces the footer hints with “← Skip 10 seconds left” and
@@ -523,6 +535,7 @@ still show the message when the Shift+arrow is pressed.
 - No gapless playback, ReplayGain, or crossfade.
 - Playlist writes are last-writer-wins.
 - Artist/album metadata is derived from folder names, not embedded tags.
+- Search covers the current library only (or the default library from Home).
 - Remote play depends on the server’s audio setup and binary compatibility.
 
 ## Development

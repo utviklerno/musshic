@@ -18,7 +18,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::config::{self, HostConfig};
 
 const AGENT: &str = include_str!("agent.sh");
-const AGENT_VERSION: &str = "5";
+const AGENT_VERSION: &str = "6";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PathKind {
@@ -36,6 +36,13 @@ pub struct Entry {
     #[allow(dead_code)]
     pub mtime: u64,
     pub path: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct TreeEntry {
+    pub path: String,
+    pub is_dir: bool,
+    pub mtime: f64,
 }
 
 #[derive(Debug, Clone)]
@@ -282,6 +289,51 @@ impl Transport {
     /// Recursively list audio files below `path`, for the library filter.
     pub fn walk_files(&self, path: &str) -> Result<Vec<WalkedFile>> {
         self.walk_files_with_progress(path, |_| {})
+    }
+
+    /// Recursively list folders and audio files, with progress.
+    pub fn walk_tree_with_progress<F: FnMut(usize)>(
+        &self,
+        path: &str,
+        mut progress: F,
+    ) -> Result<Vec<TreeEntry>> {
+        match &self.kind {
+            Kind::Local { .. } => {
+                let mut entries = Vec::new();
+                tree_local(Path::new(path), &mut entries, &mut progress);
+                progress(entries.len());
+                Ok(entries)
+            }
+            Kind::Ssh { .. } => {
+                let script = format!(
+                    "\"$HOME/.musshic/agent.sh\" tree {}",
+                    shell_quote(path)
+                );
+                let mut cmd = self.ssh_process(&script)?;
+                cmd.stdin(Stdio::null())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::null());
+                let mut child = cmd.spawn().context("starting remote tree")?;
+                let stdout = child.stdout.take().context("tree stdout unavailable")?;
+                let reader = BufReader::new(stdout);
+                let mut entries = Vec::new();
+                for line in reader.lines() {
+                    let line = line?;
+                    if let Some(entry) = parse_tree_line(&line) {
+                        entries.push(entry);
+                        if entries.len() % 100 == 0 {
+                            progress(entries.len());
+                        }
+                    }
+                }
+                progress(entries.len());
+                let status = child.wait().context("waiting for remote tree")?;
+                if !status.success() {
+                    bail!("remote tree failed ({status})");
+                }
+                Ok(entries)
+            }
+        }
     }
 
     /// Same as `walk_files`, but reports the number of files found so far.
@@ -694,6 +746,85 @@ fn list_dir_local(path: &str) -> Result<Vec<Entry>> {
         });
     }
     Ok(entries)
+}
+
+fn tree_local(
+    dir: &Path,
+    out: &mut Vec<TreeEntry>,
+    progress: &mut dyn FnMut(usize),
+) {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(_) => return,
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.starts_with('.') {
+            continue;
+        }
+        let file_type = match entry.file_type() {
+            Ok(file_type) => file_type,
+            Err(_) => continue,
+        };
+        let path = entry.path();
+        if file_type.is_dir() {
+            let mtime = entry
+                .metadata()
+                .ok()
+                .and_then(|meta| meta.modified().ok())
+                .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+                .map(|duration| duration.as_secs_f64())
+                .unwrap_or(0.0);
+            out.push(TreeEntry {
+                path: path.to_string_lossy().to_string(),
+                is_dir: true,
+                mtime,
+            });
+            tree_local(&path, out, progress);
+        } else if file_type.is_file() && crate::playlist::is_audio(&name) {
+            let meta = match entry.metadata() {
+                Ok(meta) => meta,
+                Err(_) => continue,
+            };
+            let mtime = meta
+                .modified()
+                .ok()
+                .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+                .map(|duration| duration.as_secs_f64())
+                .unwrap_or(0.0);
+            out.push(TreeEntry {
+                path: path.to_string_lossy().to_string(),
+                is_dir: false,
+                mtime,
+            });
+        }
+        if out.len() % 100 == 0 {
+            progress(out.len());
+        }
+    }
+}
+
+fn parse_tree_line(line: &str) -> Option<TreeEntry> {
+    if line.trim().is_empty() {
+        return None;
+    }
+    let parts: Vec<&str> = line.splitn(5, '\t').collect();
+    let (kind, mtime, path) = if parts.len() >= 5 && parts[3] == "B" {
+        (parts[0], parts[1], decode_b64(parts[4]).ok()?)
+    } else if parts.len() >= 4 {
+        (parts[0], parts[1], parts[3..].join("\t"))
+    } else {
+        return None;
+    };
+    let mtime = mtime.parse::<f64>().unwrap_or(0.0);
+    if path.is_empty() {
+        return None;
+    }
+    Some(TreeEntry {
+        path,
+        is_dir: kind == "d",
+        mtime,
+    })
 }
 
 fn walk_local(

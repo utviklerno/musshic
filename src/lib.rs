@@ -5,6 +5,7 @@ pub mod mpris;
 pub mod player;
 pub mod playlist;
 pub mod remote;
+pub mod search;
 pub mod spectrum;
 pub mod theme;
 pub mod transport;
