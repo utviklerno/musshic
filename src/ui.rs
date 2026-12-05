@@ -3587,6 +3587,7 @@ impl App {
                 Constraint::Length(1),
                 Constraint::Min(5),
                 Constraint::Length(1),
+                Constraint::Length(1),
                 Constraint::Length(spectrum_height),
                 Constraint::Length(1),
             ])
@@ -3600,9 +3601,10 @@ impl App {
         } else {
             self.draw_browser(frame, layout[2]);
         }
-        self.draw_progress(frame, layout[3]);
-        self.draw_spectrum(frame, layout[4]);
-        self.draw_footer(frame, layout[5]);
+        self.draw_now_playing(frame, layout[3]);
+        self.draw_progress(frame, layout[4]);
+        self.draw_spectrum(frame, layout[5]);
+        self.draw_footer(frame, layout[6]);
 
         self.draw_popup(frame, area);
     }
@@ -3655,34 +3657,30 @@ impl App {
     }
 
     fn draw_header(&self, frame: &mut Frame, area: Rect) {
-        let mut spans = vec![
+        let spans = vec![
             Span::styled(
-                " musshic ",
+                " Musshic ",
                 Style::default()
-                    .bg(self.theme.accent)
-                    .fg(self.theme.bg)
+                    .bg(HEADER_BG)
+                    .fg(self.theme.accent)
                     .add_modifier(Modifier::BOLD),
             ),
-            Span::raw(" "),
             Span::styled(
                 format!("{} ", self.transport.label),
-                Style::default().fg(self.theme.dim),
+                Style::default()
+                    .bg(HEADER_BG)
+                    .fg(Color::White)
+                    .add_modifier(Modifier::BOLD),
             ),
         ];
-        if let Some(output) = &self.output {
-            if output.is_remote() {
-                spans.push(Span::styled(
-                    "remote ",
-                    Style::default().fg(self.theme.good),
-                ));
-            }
-        }
-        if let Some(filter) = &self.filter {
-            spans.push(Span::styled(
-                format!("filter: {} ", filter.mode.label().to_lowercase()),
-                Style::default().fg(self.theme.warn),
-            ));
-        }
+        frame.render_widget(
+            Paragraph::new(Line::from(spans)).style(Style::default().bg(HEADER_BG)),
+            area,
+        );
+    }
+
+    fn draw_now_playing(&self, frame: &mut Frame, area: Rect) {
+        let mut spans = Vec::new();
         if let Some(track) = self.current_track() {
             let (icon, color) = match self.output.as_ref() {
                 Some(output) if output.is_paused() => (self.icons.pause, self.theme.warn),
@@ -3690,10 +3688,7 @@ impl App {
                 Some(_) => (self.icons.stop, self.theme.dim),
                 None => (self.icons.close, self.theme.error),
             };
-            spans.push(Span::styled(
-                "│ ",
-                Style::default().fg(self.theme.border),
-            ));
+            spans.push(Span::styled(" ", Style::default()));
             spans.push(Span::styled(icon, Style::default().fg(color)));
             spans.push(Span::styled(
                 track.title.clone(),
@@ -3703,19 +3698,34 @@ impl App {
             ));
         } else {
             spans.push(Span::styled(
-                "│ nothing playing",
+                " nothing playing",
                 Style::default().fg(self.theme.dim),
             ));
         }
-        spans.push(Span::styled(
-            format!("   vol {:.0}%", self.volume * 100.0),
+
+        let mut right = Vec::new();
+        if self
+            .output
+            .as_ref()
+            .map(|output| output.is_remote())
+            .unwrap_or(false)
+        {
+            right.push(Span::styled("remote  ", Style::default().fg(self.theme.good)));
+        }
+        right.push(Span::styled(
+            format!("vol {:.0}% ", self.volume * 100.0),
             Style::default().fg(self.theme.dim),
         ));
-
-        frame.render_widget(
-            Paragraph::new(Line::from(spans)).style(Style::default().bg(self.theme.bg)),
-            area,
-        );
+        let right_width: usize = right.iter().map(|span| span.width()).sum();
+        let chunks = Layout::default()
+            .direction(Direction::Horizontal)
+            .constraints([
+                Constraint::Min(1),
+                Constraint::Length(right_width as u16),
+            ])
+            .split(area);
+        frame.render_widget(Paragraph::new(Line::from(spans)), chunks[0]);
+        frame.render_widget(Paragraph::new(Line::from(right)), chunks[1]);
     }
 
     fn browser_summary(&self) -> Option<String> {
@@ -4843,6 +4853,7 @@ fn level_artist(level: &FilterLevel) -> String {
     }
 }
 
+const HEADER_BG: ratatui::style::Color = ratatui::style::Color::Rgb(0x22, 0x22, 0x22);
 const HEART_LIKED: ratatui::style::Color = ratatui::style::Color::Rgb(0x99, 0x22, 0x22);
 const HINT_KEY_BG: ratatui::style::Color = ratatui::style::Color::Rgb(0x33, 0x33, 0x33);
 const HINT_DESC_BG: ratatui::style::Color = ratatui::style::Color::Rgb(0x11, 0x11, 0x11);
