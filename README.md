@@ -554,8 +554,9 @@ the same directory.
 | `?` | search alias (F1) |
 | `q` | quit |
 
-Holding Shift replaces the footer hints with “← Skip 10 seconds left” and
-“→ Skip 10 seconds right”. Terminals that do not report modifier-only events
+The key hints sit in a line at the top, with `q Quit` on the right. Holding
+Shift replaces them with “← Skip 10 seconds left” and “→ Skip 10 seconds
+right”. Terminals that do not report modifier-only events
 still show the message when the Shift+arrow is pressed.
 
 ## Limitations

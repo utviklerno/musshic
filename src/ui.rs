@@ -3584,23 +3584,25 @@ impl App {
             .direction(Direction::Vertical)
             .constraints(vec![
                 Constraint::Length(1),
-                Constraint::Min(5),
-                Constraint::Length(spectrum_height),
                 Constraint::Length(1),
+                Constraint::Min(5),
+                Constraint::Length(1),
+                Constraint::Length(spectrum_height),
                 Constraint::Length(1),
             ])
             .split(area);
 
-        self.page_step = layout[1].height.saturating_sub(2).max(1) as isize;
+        self.page_step = layout[2].height.saturating_sub(2).max(1) as isize;
         self.draw_header(frame, layout[0]);
+        self.draw_help(frame, layout[1]);
         if self.filter.is_some() {
-            self.draw_filter(frame, layout[1]);
+            self.draw_filter(frame, layout[2]);
         } else {
-            self.draw_browser(frame, layout[1]);
+            self.draw_browser(frame, layout[2]);
         }
-        self.draw_spectrum(frame, layout[2]);
         self.draw_progress(frame, layout[3]);
-        self.draw_footer(frame, layout[4]);
+        self.draw_spectrum(frame, layout[4]);
+        self.draw_footer(frame, layout[5]);
 
         self.draw_popup(frame, area);
     }
@@ -3610,6 +3612,45 @@ impl App {
             HEART_LIKED
         } else {
             self.theme.dim
+        }
+    }
+
+    fn draw_help(&self, frame: &mut Frame, area: Rect) {
+        if self.shift_held {
+            render_hints_with_quit(
+                frame,
+                area,
+                &[
+                    ("←", "Skip 10 Seconds Left"),
+                    ("→", "Skip 10 Seconds Right"),
+                ],
+            );
+        } else if self.filter.is_some() {
+            render_hints_with_quit(
+                frame,
+                area,
+                &[
+                    ("Bksp", "Back"),
+                    ("Ent", "Open/Play"),
+                    ("F1", "Search"),
+                    ("Ins", "Like"),
+                    ("F10", "Help"),
+                ],
+            );
+        } else {
+            render_hints_with_quit(
+                frame,
+                area,
+                &[
+                    ("Spc", "Pause"),
+                    ("Ent", "Open/Play"),
+                    ("F1", "Search"),
+                    ("F2", "Liked"),
+                    ("F3", "Albums"),
+                    ("Ins", "Like"),
+                    ("F10", "Help"),
+                ],
+            );
         }
     }
 
@@ -3671,31 +3712,10 @@ impl App {
             Style::default().fg(self.theme.dim),
         ));
 
-        let quit_width = hint_width("q", "Quit");
-        if area.width as usize > quit_width + 12 {
-            let chunks = Layout::default()
-                .direction(Direction::Horizontal)
-                .constraints([
-                    Constraint::Min(1),
-                    Constraint::Length((quit_width + 1) as u16),
-                ])
-                .split(area);
-            frame.render_widget(
-                Paragraph::new(Line::from(spans)).style(Style::default().bg(self.theme.bg)),
-                chunks[0],
-            );
-            let mut quit_spans = vec![Span::raw(" ")];
-            quit_spans.extend(hint_spans("q", "Quit"));
-            frame.render_widget(
-                Paragraph::new(Line::from(quit_spans)).style(Style::default().bg(self.theme.bg)),
-                chunks[1],
-            );
-        } else {
-            frame.render_widget(
-                Paragraph::new(Line::from(spans)).style(Style::default().bg(self.theme.bg)),
-                area,
-            );
-        }
+        frame.render_widget(
+            Paragraph::new(Line::from(spans)).style(Style::default().bg(self.theme.bg)),
+            area,
+        );
     }
 
     fn browser_summary(&self) -> Option<String> {
@@ -4117,16 +4137,7 @@ impl App {
     }
 
     fn draw_spectrum(&mut self, frame: &mut Frame, area: Rect) {
-        let block = Block::default()
-            .borders(ratatui::widgets::Borders::ALL)
-            .border_style(Style::default().fg(self.theme.border))
-            .title(Span::styled(
-                " spectrum ",
-                Style::default().fg(self.theme.dim),
-            ))
-            .style(Style::default().bg(self.theme.bg));
-        let inner = block.inner(area);
-        frame.render_widget(block, area);
+        let inner = area;
         if inner.width == 0 || inner.height == 0 {
             return;
         }
@@ -4243,17 +4254,6 @@ impl App {
     }
 
     fn draw_footer(&self, frame: &mut Frame, area: Rect) {
-        if self.shift_held {
-            render_hints(
-                frame,
-                area,
-                &[
-                    ("←", "Skip 10 Seconds Left"),
-                    ("→", "Skip 10 Seconds Right"),
-                ],
-            );
-            return;
-        }
         if let Some(status) = &self.status {
             let color = if status.error {
                 self.theme.error
@@ -4267,34 +4267,6 @@ impl App {
                 )))
                 .style(Style::default().bg(self.theme.bg)),
                 area,
-            );
-            return;
-        }
-        if self.filter.is_some() {
-            render_hints(
-                frame,
-                area,
-                &[
-                    ("Bksp", "Back"),
-                    ("Ent", "Open/Play"),
-                    ("F1", "Search"),
-                    ("Ins", "Like"),
-                    ("F10", "Help"),
-                ],
-            );
-        } else {
-            render_hints(
-                frame,
-                area,
-                &[
-                    ("Spc", "Pause"),
-                    ("Ent", "Open/Play"),
-                    ("F1", "Search"),
-                    ("F2", "Liked"),
-                    ("F3", "Albums"),
-                    ("Ins", "Like"),
-                    ("F10", "Help"),
-                ],
             );
         }
     }
@@ -4894,6 +4866,25 @@ fn hint_spans(key: &str, description: &str) -> Vec<Span<'static>> {
             Style::default().bg(HINT_DESC_BG).fg(HINT_FG),
         ),
     ]
+}
+
+fn render_hints_with_quit(frame: &mut Frame, area: Rect, pairs: &[(&str, &str)]) {
+    let quit_width = hint_width("q", "Quit") + 1;
+    if area.width as usize > quit_width + 10 {
+        let chunks = Layout::default()
+            .direction(Direction::Horizontal)
+            .constraints([
+                Constraint::Min(1),
+                Constraint::Length(quit_width as u16),
+            ])
+            .split(area);
+        render_hints(frame, chunks[0], pairs);
+        let mut spans = vec![Span::raw(" ")];
+        spans.extend(hint_spans("q", "Quit"));
+        frame.render_widget(Paragraph::new(Line::from(spans)), chunks[1]);
+    } else {
+        render_hints(frame, area, pairs);
+    }
 }
 
 fn render_hints(frame: &mut Frame, area: Rect, pairs: &[(&str, &str)]) {
