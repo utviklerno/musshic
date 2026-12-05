@@ -550,6 +550,7 @@ the same directory.
 | `F1` | fuzzy search the library |
 | `F2` | liked songs |
 | `F3` | liked albums |
+| `F9` | toggle clean / detail titles |
 | `F10` | in-app help |
 | `?` | search alias (F1) |
 | `q` | quit |

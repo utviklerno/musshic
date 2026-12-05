@@ -301,6 +301,7 @@ struct App {
     config_dirty: bool,
     theme: Theme,
     icons: Icons,
+    detail_titles: bool,
     browser: Browser,
     queue: Vec<Track>,
     current: Option<usize>,
@@ -765,6 +766,7 @@ impl App {
             config_dirty: false,
             theme,
             icons,
+            detail_titles: false,
             browser: Browser {
                 cwd: String::new(),
                 root: String::new(),
@@ -1747,6 +1749,7 @@ impl App {
             KeyCode::Char('?') | KeyCode::F(1) => self.open_fuzzy_search(),
             KeyCode::F(2) => self.open_liked_songs(),
             KeyCode::F(3) => self.open_liked_albums(),
+            KeyCode::F(9) => self.toggle_detail_titles(),
             KeyCode::F(10) => self.popup = Some(Popup::Help),
             _ => {}
         }
@@ -2381,6 +2384,34 @@ impl App {
             self.transport.expand(&resource.path),
             resource.name.clone(),
         ))
+    }
+
+    fn toggle_detail_titles(&mut self) {
+        self.detail_titles = !self.detail_titles;
+        if self.detail_titles {
+            self.set_status("showing detail titles");
+        } else {
+            self.set_status("showing clean titles");
+        }
+    }
+
+    fn title(&self, value: &str) -> String {
+        if self.detail_titles {
+            display_title(value)
+        } else {
+            clean_title(value)
+        }
+    }
+
+    fn rel_title(&self, value: &str) -> String {
+        if self.detail_titles {
+            return value.to_string();
+        }
+        value
+            .split('/')
+            .map(clean_title)
+            .collect::<Vec<_>>()
+            .join("/")
     }
 
     fn open_liked_songs(&mut self) {
@@ -3637,6 +3668,7 @@ impl App {
                     ("Ent", "Open/Play"),
                     ("F1", "Search"),
                     ("Ins", "Like"),
+                    ("F9", "Detail"),
                     ("F10", "Help"),
                 ],
             );
@@ -3651,6 +3683,7 @@ impl App {
                     ("F2", "Liked"),
                     ("F3", "Albums"),
                     ("Ins", "Like"),
+                    ("F9", "Detail"),
                     ("F10", "Help"),
                 ],
             );
@@ -3692,7 +3725,7 @@ impl App {
             spans.push(Span::styled(" ", Style::default()));
             spans.push(Span::styled(icon, Style::default().fg(color)));
             spans.push(Span::styled(
-                track.title.clone(),
+                self.title(&track.title),
                 Style::default()
                     .fg(self.theme.fg)
                     .add_modifier(Modifier::BOLD),
@@ -3793,7 +3826,7 @@ impl App {
                 format!(
                     "{} / {}",
                     self.browser.root_name,
-                    display_title(relative)
+                    self.title(relative)
                 )
             };
             format!(
@@ -3863,9 +3896,9 @@ impl App {
                     let name = if is_virtual(&entry.path)
                         || self.browser.cwd == LIKED_ALBUMS_URI
                     {
-                        display_title(&entry.name)
+                        self.title(&entry.name)
                     } else {
-                        format!("{}/", display_title(&entry.name))
+                        format!("{}/", self.title(&entry.name))
                     };
                     if is_virtual(&entry.path) || entry.name == ".." {
                         ListItem::new(Line::from(vec![
@@ -3924,7 +3957,7 @@ impl App {
                     // the heart glyph's right-side overhang.
                     let right_width = 11;
                     let name = fit_name(
-                        &display_title(&entry.name),
+                        &self.title(&entry.name),
                         row_width.saturating_sub(left_width + right_width + 1),
                     );
                     let used = left_width + name.chars().count();
@@ -4037,7 +4070,7 @@ impl App {
                             Style::default().fg(self.theme.accent),
                         ),
                         Span::styled(
-                            track.title.clone(),
+                            self.title(&track.title),
                             Style::default().fg(if playing {
                                 self.theme.accent
                             } else {
@@ -4091,7 +4124,7 @@ impl App {
             .rows
             .iter()
             .map(|row| {
-                let label = display_title(&row.label);
+                let label = self.title(&row.label);
                 let Some(path) = &row.path else {
                     return ListItem::new(Line::from(vec![
                         Span::raw(" "),
@@ -4334,9 +4367,13 @@ impl App {
                     .filter_map(|position| index.entries.get(*position))
                     .map(|entry| {
                         let (icon, color, label) = if entry.is_dir {
-                            (self.icons.folder_cell, self.theme.accent, format!("{}/", entry.rel))
+                            (
+                                self.icons.folder_cell,
+                                self.theme.accent,
+                                format!("{}/", self.rel_title(&entry.rel)),
+                            )
                         } else {
-                            (self.icons.track_cell, self.theme.fg, entry.rel.clone())
+                            (self.icons.track_cell, self.theme.fg, self.rel_title(&entry.rel))
                         };
                         ListItem::new(Line::from(vec![
                             Span::raw(" "),
@@ -4754,6 +4791,7 @@ impl App {
                     Line::from("F1               fuzzy search the library"),
                     Line::from("F2               liked songs"),
                     Line::from("F3               liked albums"),
+                    Line::from("F9               toggle clean / detail titles"),
                     Line::from("F10              in-app help"),
                     Line::from("?                search alias"),
                     Line::from("f / F            filter the library (artist/album/last added)"),
@@ -5040,6 +5078,128 @@ fn display_title(value: &str) -> String {
     value.replace('_', " ")
 }
 
+/// Strip common release noise such as file extensions, years, bitrates and
+/// format tags from a track or album name.
+fn clean_title(value: &str) -> String {
+    let base = value.replace('_', " ");
+    let base = strip_audio_extension(&base);
+    let stripped = strip_metadata_groups(&base);
+    let cleaned = tidy_title(&stripped);
+    if cleaned.is_empty() {
+        base.trim().to_string()
+    } else {
+        cleaned
+    }
+}
+
+fn strip_audio_extension(value: &str) -> String {
+    if !crate::playlist::is_audio(value) {
+        return value.to_string();
+    }
+    let Some(ext) = std::path::Path::new(value).extension() else {
+        return value.to_string();
+    };
+    let suffix = format!(".{}", ext.to_string_lossy());
+    let keep = value.len().saturating_sub(suffix.len());
+    value[..keep].to_string()
+}
+
+fn strip_metadata_groups(value: &str) -> String {
+    let chars: Vec<char> = value.chars().collect();
+    let mut out = String::new();
+    let mut index = 0;
+    while index < chars.len() {
+        let close = match chars[index] {
+            '(' => Some(')'),
+            '[' => Some(']'),
+            '{' => Some('}'),
+            _ => None,
+        };
+        if let Some(close) = close {
+            if let Some(offset) = chars[index + 1..].iter().position(|&c| c == close) {
+                let inner: String = chars[index + 1..index + 1 + offset].iter().collect();
+                if group_is_junk(&inner) {
+                    index += offset + 2;
+                    continue;
+                }
+            }
+        }
+        out.push(chars[index]);
+        index += 1;
+    }
+    out
+}
+
+fn group_is_junk(inner: &str) -> bool {
+    let lower = inner.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return true;
+    }
+    lower
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|token| !token.is_empty())
+        .any(is_metadata_token)
+}
+
+fn is_metadata_token(token: &str) -> bool {
+    const TAGS: &[&str] = &[
+        "flac", "mp3", "wav", "aac", "m4a", "ogg", "oga", "opus", "alac", "ape",
+        "wma", "aiff", "aif", "mpc", "wv", "web", "webrip", "cd", "vinyl", "lp",
+        "sacd", "hdcd", "kbps", "khz", "bit", "hz", "official", "lyrics",
+        "lyric", "video", "audio", "hq", "hd",
+    ];
+    if TAGS.contains(&token) {
+        return true;
+    }
+    if token.chars().all(|c| c.is_ascii_digit()) {
+        return true;
+    }
+    if token.len() == 4
+        && (token.starts_with("19") || token.starts_with("20"))
+        && token.chars().all(|c| c.is_ascii_digit())
+    {
+        return true;
+    }
+    if token.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+        return ["kb", "kbps", "kbit", "hz", "khz", "bit"]
+            .iter()
+            .any(|suffix| token.ends_with(suffix));
+    }
+    // LAME VBR presets such as v0 or v2.
+    token.len() == 2
+        && token.starts_with('v')
+        && token[1..].chars().all(|c| c.is_ascii_digit())
+}
+
+fn tidy_title(value: &str) -> String {
+    let mut out = String::new();
+    let mut space = false;
+    for c in value.chars() {
+        if c.is_whitespace() {
+            if !space {
+                out.push(' ');
+                space = true;
+            }
+        } else {
+            out.push(c);
+            space = false;
+        }
+    }
+    let mut trimmed = out.trim().to_string();
+    loop {
+        let next = trimmed
+            .trim_matches(|c: char| {
+                c.is_whitespace() || matches!(c, '-' | '–' | '—' | '_' | ',' | ';' | ':')
+            })
+            .to_string();
+        if next == trimmed {
+            break;
+        }
+        trimmed = next;
+    }
+    trimmed
+}
+
 fn format_time(seconds: f64) -> String {
     if !seconds.is_finite() || seconds < 0.0 {
         return "--:--".into();
@@ -5086,7 +5246,21 @@ fn centered_rect(percent_x: u16, percent_y: u16, area: Rect) -> Rect {
 
 #[cfg(test)]
 mod tests {
-    use super::natural_cmp;
+    use super::{clean_title, natural_cmp};
+
+    #[test]
+    fn clean_titles_strip_release_noise() {
+        assert_eq!(clean_title("Song.flac"), "Song");
+        assert_eq!(clean_title("Song (2005).flac"), "Song");
+        assert_eq!(clean_title("Song [256kb].flac"), "Song");
+        assert_eq!(clean_title("Album (2005) [FLAC]"), "Album");
+        assert_eq!(clean_title("01 - Song [320 kbps]"), "01 - Song");
+        assert_eq!(clean_title("Song (24bit/96kHz)"), "Song");
+        assert_eq!(clean_title("Song (Official Audio)"), "Song");
+        assert_eq!(clean_title("Song (Live)"), "Song (Live)");
+        assert_eq!(clean_title("Song [feat. Artist]"), "Song [feat. Artist]");
+        assert_eq!(clean_title("my_song_name"), "my song name");
+    }
 
     #[test]
     fn natural_sort_orders_numbers() {
