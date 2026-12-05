@@ -3816,7 +3816,7 @@ impl App {
             return;
         }
 
-        let row_width = area.width.saturating_sub(3) as usize;
+        let row_width = area.width.saturating_sub(2) as usize;
         let items: Vec<ListItem> = self
             .browser
             .entries
@@ -3837,7 +3837,6 @@ impl App {
                         format!("{}/", display_title(&entry.name))
                     };
                     ListItem::new(Line::from(vec![
-                        Span::raw("  "),
                         Span::styled(self.icons.folder_cell, Style::default().fg(self.theme.dim)),
                         Span::styled(name, Style::default().fg(self.theme.accent)),
                     ]))
@@ -3852,8 +3851,7 @@ impl App {
                     } else {
                         self.icons.heart_off
                     };
-                    // 2 leading spaces, then the icon cell.
-                    let left_width = 2 + self.icons.cell_width;
+                    let left_width = self.icons.cell_width;
                     // 7 for the duration, three spaces, one for the heart.
                     let right_width = 11;
                     let name = fit_name(
@@ -3865,7 +3863,6 @@ impl App {
                         .saturating_sub(used + right_width)
                         .max(1);
                     ListItem::new(Line::from(vec![
-                        Span::raw("  "),
                         Span::styled(self.icons.track_cell, Style::default().fg(self.theme.dim)),
                         Span::styled(name, Style::default().fg(self.theme.fg)),
                         Span::raw(" ".repeat(gap)),
@@ -3890,7 +3887,7 @@ impl App {
                     .bg(self.theme.selection)
                     .add_modifier(Modifier::BOLD),
             )
-            .highlight_symbol(" ")
+            .highlight_symbol("")
             .highlight_spacing(ratatui::widgets::HighlightSpacing::Always);
         let visible = area.height.saturating_sub(2) as usize;
         let mut state = ListState::default();
@@ -3959,7 +3956,6 @@ impl App {
                         .map(|seconds| format_time(*seconds))
                         .unwrap_or_else(|| "--:--".into());
                     ListItem::new(Line::from(vec![
-                        Span::raw("  "),
                         Span::styled(
                             format!("{:>3} ", index + 1),
                             Style::default().fg(self.theme.dim),
@@ -3990,7 +3986,7 @@ impl App {
                         .bg(self.theme.selection)
                         .add_modifier(Modifier::BOLD),
                 )
-                .highlight_symbol(" ");
+                .highlight_symbol("");
             let visible = area.height.saturating_sub(2) as usize;
             let mut state = ListState::default();
             state.select(Some(filter.selected.min(filter.songs.len() - 1)));
@@ -4022,7 +4018,6 @@ impl App {
             .iter()
             .map(|row| {
                 ListItem::new(Line::from(vec![
-                    Span::raw("  "),
                     Span::styled(self.icons.folder_cell, Style::default().fg(self.theme.dim)),
                     Span::styled(
                         display_title(&row.label),
@@ -4038,7 +4033,7 @@ impl App {
                     .bg(self.theme.selection)
                     .add_modifier(Modifier::BOLD),
             )
-            .highlight_symbol(" ");
+            .highlight_symbol("");
         let visible = area.height.saturating_sub(2) as usize;
         let mut state = ListState::default();
         state.select(Some(filter.selected.min(filter.rows.len() - 1)));
