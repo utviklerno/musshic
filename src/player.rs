@@ -10,6 +10,59 @@ use std::thread;
 use std::time::Duration;
 
 pub const SAMPLE_RATE: u32 = 48_000;
+
+/// ALSA writes errors straight to stderr when it cannot open a device. Hide
+/// those lines while probing so musshic's boot screen can present one friendly
+/// message instead. The cpal error is still available for `MUSSHIC_DEBUG=1`.
+#[cfg(target_os = "linux")]
+struct StderrSilencer {
+    saved: Option<libc::c_int>,
+}
+
+#[cfg(target_os = "linux")]
+impl StderrSilencer {
+    fn new() -> Self {
+        unsafe {
+            let saved = libc::dup(libc::STDERR_FILENO);
+            if saved < 0 {
+                return Self { saved: None };
+            }
+            let null = libc::open(
+                b"/dev/null\0".as_ptr() as *const libc::c_char,
+                libc::O_WRONLY,
+            );
+            if null < 0 {
+                libc::close(saved);
+                return Self { saved: None };
+            }
+            libc::dup2(null, libc::STDERR_FILENO);
+            libc::close(null);
+            Self { saved: Some(saved) }
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for StderrSilencer {
+    fn drop(&mut self) {
+        if let Some(saved) = self.saved.take() {
+            unsafe {
+                libc::dup2(saved, libc::STDERR_FILENO);
+                libc::close(saved);
+            }
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+struct StderrSilencer;
+
+#[cfg(not(target_os = "linux"))]
+impl StderrSilencer {
+    fn new() -> Self {
+        Self
+    }
+}
 const RING_SECONDS: usize = 2;
 const MONITOR_CAP: usize = 16384;
 
@@ -170,6 +223,7 @@ impl Player {
     /// Try an explicit device first (unused for now), then the default device,
     /// then any other output device. This covers ALSA/PipeWire/Pulse defaults.
     pub fn with_device(device_name: Option<&str>, volume: f32) -> Result<Self> {
+        let _quiet = StderrSilencer::new();
         let host = cpal::default_host();
         let mut candidates: Vec<(String, cpal::Device)> = Vec::new();
         if let Some(device) = host.default_output_device() {

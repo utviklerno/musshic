@@ -1,7 +1,7 @@
 use anyhow::Result;
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, ModifierKeyCode};
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
-use ratatui::style::{Modifier, Style};
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear, Gauge, List, ListItem, ListState, Paragraph, Wrap};
 use ratatui::Frame;
@@ -415,13 +415,89 @@ pub fn run(host_arg: Option<String>, remote_requested: bool, mpris_enabled: bool
         }
     }
 
+    let mut terminal = ratatui::init();
+    let keyboard_enhanced = matches!(
+        crossterm::terminal::supports_keyboard_enhancement(),
+        Ok(true)
+    );
+    if keyboard_enhanced {
+        use crossterm::event::{
+            KeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
+        };
+        let _ = crossterm::execute!(
+            std::io::stdout(),
+            PushKeyboardEnhancementFlags(
+                KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
+                    | KeyboardEnhancementFlags::REPORT_EVENT_TYPES
+                    | KeyboardEnhancementFlags::REPORT_ALL_KEYS_AS_ESCAPE_CODES
+            )
+        );
+    }
+
+    let mut audio_debug = None;
+    if let Err(err) = draw_boot_screen(
+        &mut terminal,
+        &theme,
+        &transport.label,
+        BootAudio::Starting,
+        None,
+    ) {
+        ratatui::restore();
+        return Err(err);
+    }
+
     let output = if let Some(session) = initial_remote {
+        if let Err(err) = draw_boot_screen(
+            &mut terminal,
+            &theme,
+            &transport.label,
+            BootAudio::Remote,
+            None,
+        ) {
+            ratatui::restore();
+            return Err(err);
+        }
+        thread::sleep(Duration::from_millis(450));
         Some(Output::Remote(session))
     } else {
         match Player::new(cfg.playback.volume) {
-            Ok(player) => Some(Output::Local(player)),
+            Ok(player) => {
+                if let Err(err) = draw_boot_screen(
+                    &mut terminal,
+                    &theme,
+                    &transport.label,
+                    BootAudio::Local,
+                    None,
+                ) {
+                    ratatui::restore();
+                    return Err(err);
+                }
+                thread::sleep(Duration::from_millis(450));
+                Some(Output::Local(player))
+            }
             Err(err) => {
-                eprintln!("musshic: audio output unavailable: {err:#}");
+                if std::env::var_os("MUSSHIC_DEBUG").is_some() {
+                    audio_debug = Some(format!("{err:#}"));
+                }
+                let hint = if transport.is_remote() && !remote_requested {
+                    format!(
+                        "or start playback on {} with `musshic play {} --remote`",
+                        transport.label, transport.label
+                    )
+                } else {
+                    "start PipeWire/PulseAudio or check your sound output".to_string()
+                };
+                if let Err(err) = draw_boot_screen(
+                    &mut terminal,
+                    &theme,
+                    &transport.label,
+                    BootAudio::Unavailable,
+                    Some(&hint),
+                ) {
+                    ratatui::restore();
+                    return Err(err);
+                }
+                thread::sleep(Duration::from_millis(1800));
                 None
             }
         }
@@ -454,25 +530,18 @@ pub fn run(host_arg: Option<String>, remote_requested: bool, mpris_enabled: bool
     if app.cfg.library.resources.is_empty() {
         app.popup = Some(Popup::Resources { selected: 0 });
     }
-
-    let mut terminal = ratatui::init();
-    let keyboard_enhanced = matches!(
-        crossterm::terminal::supports_keyboard_enhancement(),
-        Ok(true)
-    );
-    if keyboard_enhanced {
-        use crossterm::event::{
-            KeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
-        };
-        let _ = crossterm::execute!(
-            std::io::stdout(),
-            PushKeyboardEnhancementFlags(
-                KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
-                    | KeyboardEnhancementFlags::REPORT_EVENT_TYPES
-                    | KeyboardEnhancementFlags::REPORT_ALL_KEYS_AS_ESCAPE_CODES
+    if app.output.is_none() {
+        let hint = if app.transport.is_remote() && !remote_requested {
+            format!(
+                "No local audio output. Use `musshic play {} --remote` to play on the host.",
+                app.transport.label
             )
-        );
+        } else {
+            "No audio output found. Start PipeWire/PulseAudio or connect a device.".to_string()
+        };
+        app.set_error(hint);
     }
+
     let result = app.run(&mut terminal);
     if keyboard_enhanced {
         let _ = crossterm::execute!(
@@ -482,6 +551,9 @@ pub fn run(host_arg: Option<String>, remote_requested: bool, mpris_enabled: bool
     }
     ratatui::restore();
 
+    if let Some(err) = audio_debug {
+        eprintln!("musshic: audio output unavailable: {err}");
+    }
     if app.config_dirty {
         if let Ok(text) = app.cfg.to_toml() {
             if let Err(err) = app.transport.write_config(&text) {
@@ -491,6 +563,108 @@ pub fn run(host_arg: Option<String>, remote_requested: bool, mpris_enabled: bool
     }
     save_durations(&app.durations);
     result
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BootAudio {
+    Starting,
+    Local,
+    Remote,
+    Unavailable,
+}
+
+fn boot_step(theme: &Theme, mark: &str, label: &str, value: &str, color: Color) -> Line<'static> {
+    Line::from(vec![
+        Span::raw("  "),
+        Span::styled(
+            format!("[{mark}] "),
+            Style::default().fg(color).add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(format!("{label:<10}"), Style::default().fg(theme.dim)),
+        Span::styled(value.to_string(), Style::default().fg(theme.fg)),
+    ])
+}
+
+/// A small boot screen so slow device probing and failures have somewhere to
+/// happen other than the user's shell.
+fn draw_boot_screen(
+    terminal: &mut ratatui::DefaultTerminal,
+    theme: &Theme,
+    host_label: &str,
+    audio: BootAudio,
+    hint: Option<&str>,
+) -> Result<()> {
+    let logo = [
+        r"                       _     _       ",
+        r" _ __ ___  _   _ ___ ___| |__ (_) ___ ",
+        r"| '_ ` _ \| | | / __/ __| '_ \| |/ __|",
+        r"| | | | | | |_| \__ \__ \ | | | | (__ ",
+        r"|_| |_| |_|\__,_|___/___/_| |_|_|\___|",
+    ];
+    let mut lines: Vec<Line<'static>> = logo
+        .iter()
+        .map(|line| {
+            Line::from(Span::styled(
+                *line,
+                Style::default()
+                    .fg(theme.accent)
+                    .add_modifier(Modifier::BOLD),
+            ))
+        })
+        .collect();
+    lines.push(Line::from(""));
+    lines.push(Line::from(Span::styled(
+        "SSH-native music player",
+        Style::default().fg(theme.dim),
+    )));
+    lines.push(Line::from(""));
+    lines.push(boot_step(
+        theme,
+        "ok",
+        "transport",
+        host_label,
+        theme.good,
+    ));
+    let (mark, value, color) = match audio {
+        BootAudio::Starting => ("..", "starting", theme.warn),
+        BootAudio::Local => ("ok", "ready", theme.good),
+        BootAudio::Remote => ("ok", "remote playback", theme.good),
+        BootAudio::Unavailable => ("!!", "no output device", theme.error),
+    };
+    lines.push(boot_step(theme, mark, "audio", value, color));
+    if audio == BootAudio::Unavailable {
+        if let Some(hint) = hint {
+            lines.push(Line::from(Span::styled(
+                format!("                 {hint}"),
+                Style::default().fg(theme.dim),
+            )));
+        }
+    }
+    lines.push(Line::from(""));
+    lines.push(Line::from(Span::styled(
+        format!("v{}", env!("CARGO_PKG_VERSION")),
+        Style::default().fg(theme.dim),
+    )));
+
+    terminal.draw(|frame| {
+        let area = frame.area();
+        frame.render_widget(
+            Block::default().style(Style::default().bg(theme.bg)),
+            area,
+        );
+        let width = lines.iter().map(Line::width).max().unwrap_or(0) as u16;
+        let height = lines.len() as u16;
+        let box_width = width.saturating_add(4).min(area.width.max(1));
+        let box_height = height.min(area.height.max(1));
+        let rect = Rect {
+            x: area.x + area.width.saturating_sub(box_width) / 2,
+            y: area.y + area.height.saturating_sub(box_height) / 2,
+            width: box_width,
+            height: box_height,
+        };
+        frame.render_widget(Paragraph::new(lines), rect);
+    })?;
+    Ok(())
 }
 
 fn load_server_config(transport: &Transport) -> Result<ServerConfig> {

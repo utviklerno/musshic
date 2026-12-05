@@ -500,6 +500,11 @@ playlists and settings. Nothing is stored beside the audio.
 Check `ssh host ls /path`. A local connection cannot see remote mounts; use
 `--host`.
 
+**Audio unavailable at startup** — the boot screen reports `no output device`
+and playback starts disabled. Start PipeWire/PulseAudio or connect an output;
+`MUSSHIC_DEBUG=1` prints the underlying cpal error after the app exits. Raw
+ALSA diagnostic lines are hidden so they do not flood the terminal.
+
 **“Not compatible for remote play”** — the menu or `--remote` prints reasons.
 Common causes: no PipeWire/PulseAudio session and `/dev/snd` not readable
 (add the user to `audio`), HDMI with no connected sink, missing `ffmpeg` or

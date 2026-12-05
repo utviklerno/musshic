@@ -718,6 +718,7 @@ dependencies = [
  "base64",
  "cpal",
  "crossterm",
+ "libc",
  "mpris-server",
  "ratatui",
  "rustfft",
