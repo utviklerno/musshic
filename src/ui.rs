@@ -3838,26 +3838,32 @@ impl App {
                     };
                     if is_virtual(&entry.path) || entry.name == ".." {
                         ListItem::new(Line::from(vec![
+                            Span::raw(" "),
                             Span::styled(
                                 self.icons.folder_cell,
                                 Style::default().fg(self.theme.dim),
                             ),
                             Span::styled(name, Style::default().fg(self.theme.accent)),
+                            Span::raw(" "),
                         ]))
                     } else {
-                        let left_width = self.icons.cell_width;
+                        let left_width = 1 + self.icons.cell_width;
+                        let right_width = 2;
                         let name = fit_name(
                             &name,
-                            row_width.saturating_sub(left_width + 2),
+                            row_width.saturating_sub(left_width + right_width + 1),
                         );
                         let used = left_width + name.chars().count();
-                        let gap = row_width.saturating_sub(used + 1).max(1);
+                        let gap = row_width
+                            .saturating_sub(used + right_width)
+                            .max(1);
                         let heart = if liked {
                             self.icons.heart
                         } else {
                             self.icons.heart_off
                         };
                         ListItem::new(Line::from(vec![
+                            Span::raw(" "),
                             Span::styled(
                                 self.icons.folder_cell,
                                 Style::default().fg(self.theme.dim),
@@ -3868,6 +3874,7 @@ impl App {
                                 heart,
                                 Style::default().fg(self.heart_color(liked)),
                             ),
+                            Span::raw(" "),
                         ]))
                     }
                 } else {
@@ -3881,9 +3888,9 @@ impl App {
                     } else {
                         self.icons.heart_off
                     };
-                    let left_width = self.icons.cell_width;
-                    // 7 for the duration, three spaces, one for the heart.
-                    let right_width = 11;
+                    let left_width = 1 + self.icons.cell_width;
+                    // duration + one space + heart + right margin.
+                    let right_width = 10;
                     let name = fit_name(
                         &display_title(&entry.name),
                         row_width.saturating_sub(left_width + right_width + 1),
@@ -3893,6 +3900,7 @@ impl App {
                         .saturating_sub(used + right_width)
                         .max(1);
                     ListItem::new(Line::from(vec![
+                        Span::raw(" "),
                         Span::styled(self.icons.track_cell, Style::default().fg(self.theme.dim)),
                         Span::styled(name, Style::default().fg(self.theme.fg)),
                         Span::raw(" ".repeat(gap)),
@@ -3900,11 +3908,12 @@ impl App {
                             format!("{duration:>7}"),
                             Style::default().fg(self.theme.dim),
                         ),
-                        Span::raw("   "),
+                        Span::raw(" "),
                         Span::styled(
                             heart_glyph,
                             Style::default().fg(self.heart_color(liked)),
                         ),
+                        Span::raw(" "),
                     ]))
                 }
             })
@@ -3986,6 +3995,7 @@ impl App {
                         .map(|seconds| format_time(*seconds))
                         .unwrap_or_else(|| "--:--".into());
                     ListItem::new(Line::from(vec![
+                        Span::raw(" "),
                         Span::styled(
                             format!("{:>3} ", index + 1),
                             Style::default().fg(self.theme.dim),
@@ -4006,6 +4016,7 @@ impl App {
                             format!("  {duration}"),
                             Style::default().fg(self.theme.dim),
                         ),
+                        Span::raw(" "),
                     ]))
                 })
                 .collect();
@@ -4051,24 +4062,33 @@ impl App {
                 let label = display_title(&row.label);
                 let Some(path) = &row.path else {
                     return ListItem::new(Line::from(vec![
+                        Span::raw(" "),
                         Span::styled(
                             self.icons.folder_cell,
                             Style::default().fg(self.theme.dim),
                         ),
                         Span::styled(label, Style::default().fg(self.theme.fg)),
+                        Span::raw(" "),
                     ]));
                 };
                 let liked = self.likes.is_album_liked(path);
-                let left_width = self.icons.cell_width;
-                let label = fit_name(&label, row_width.saturating_sub(left_width + 2));
+                let left_width = 1 + self.icons.cell_width;
+                let right_width = 2;
+                let label = fit_name(
+                    &label,
+                    row_width.saturating_sub(left_width + right_width + 1),
+                );
                 let used = left_width + label.chars().count();
-                let gap = row_width.saturating_sub(used + 1).max(1);
+                let gap = row_width
+                    .saturating_sub(used + right_width)
+                    .max(1);
                 let heart = if liked {
                     self.icons.heart
                 } else {
                     self.icons.heart_off
                 };
                 ListItem::new(Line::from(vec![
+                    Span::raw(" "),
                     Span::styled(
                         self.icons.folder_cell,
                         Style::default().fg(self.theme.dim),
@@ -4076,6 +4096,7 @@ impl App {
                     Span::styled(label, Style::default().fg(self.theme.fg)),
                     Span::raw(" ".repeat(gap)),
                     Span::styled(heart, Style::default().fg(self.heart_color(liked))),
+                    Span::raw(" "),
                 ]))
             })
             .collect();
@@ -4334,8 +4355,10 @@ impl App {
                             (self.icons.track_cell, self.theme.fg, entry.rel.clone())
                         };
                         ListItem::new(Line::from(vec![
+                            Span::raw(" "),
                             Span::styled(icon, Style::default().fg(self.theme.dim)),
                             Span::styled(label, Style::default().fg(color)),
+                            Span::raw(" "),
                         ]))
                     })
                     .collect();
