@@ -3585,6 +3585,7 @@ impl App {
             .constraints(vec![
                 Constraint::Length(1),
                 Constraint::Length(1),
+                Constraint::Length(1),
                 Constraint::Min(5),
                 Constraint::Length(1),
                 Constraint::Length(1),
@@ -3593,18 +3594,18 @@ impl App {
             ])
             .split(area);
 
-        self.page_step = layout[2].height.saturating_sub(2).max(1) as isize;
-        self.draw_header(frame, layout[0]);
-        self.draw_help(frame, layout[1]);
+        self.page_step = layout[3].height.saturating_sub(2).max(1) as isize;
+        self.draw_help(frame, layout[0]);
+        self.draw_header(frame, layout[2]);
         if self.filter.is_some() {
-            self.draw_filter(frame, layout[2]);
+            self.draw_filter(frame, layout[3]);
         } else {
-            self.draw_browser(frame, layout[2]);
+            self.draw_browser(frame, layout[3]);
         }
-        self.draw_now_playing(frame, layout[3]);
-        self.draw_progress(frame, layout[4]);
-        self.draw_spectrum(frame, layout[5]);
-        self.draw_footer(frame, layout[6]);
+        self.draw_now_playing(frame, layout[4]);
+        self.draw_progress(frame, layout[5]);
+        self.draw_spectrum(frame, layout[6]);
+        self.draw_footer(frame, layout[7]);
 
         self.draw_popup(frame, area);
     }
