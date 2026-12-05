@@ -1,6 +1,6 @@
 use anyhow::Result;
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, ModifierKeyCode};
-use ratatui::layout::{Constraint, Direction, Layout, Rect};
+use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear, Gauge, List, ListItem, ListState, Paragraph, Wrap};
@@ -3380,7 +3380,43 @@ impl App {
         );
     }
 
+    fn browser_summary(&self) -> Option<String> {
+        if self.browser.cwd == HOME_URI {
+            return None;
+        }
+        let mut folders = 0;
+        let mut tracks = 0;
+        for entry in &self.browser.entries {
+            if entry.name == ".." {
+                continue;
+            }
+            if entry.is_dir {
+                folders += 1;
+            } else if playlist::is_audio(&entry.path) {
+                tracks += 1;
+            }
+        }
+        if tracks > folders {
+            count_label(tracks, "track", "tracks")
+        } else {
+            count_label(folders, "Folder", "Folders")
+        }
+    }
+
+    fn filter_summary(&self, filter: &FilterView) -> Option<String> {
+        match &filter.level {
+            FilterLevel::Tracks { .. } => count_label(filter.songs.len(), "track", "tracks"),
+            FilterLevel::Albums { .. } => count_label(filter.rows.len(), "Folder", "Folders"),
+            FilterLevel::Artists => count_label(filter.rows.len(), "artist", "artists"),
+        }
+    }
+
     fn draw_browser(&self, frame: &mut Frame, area: Rect) {
+        let summary = self.browser_summary();
+        let reserve = summary
+            .as_ref()
+            .map(|summary| summary.chars().count() + 2)
+            .unwrap_or(0);
         let title = if self.browser.cwd == HOME_URI {
             " Home ".to_string()
         } else if self.browser.cwd == LIKED_SONGS_URI {
@@ -3414,16 +3450,28 @@ impl App {
             format!(
                 " {}{} ",
                 if self.browser.loading { "… " } else { "" },
-                short_path(&display, area.width.saturating_sub(6) as usize)
+                short_path(
+                    &display,
+                    area.width.saturating_sub(6 + reserve as u16) as usize,
+                )
             )
         } else {
             " no resource ".to_string()
         };
-        let block = Block::default()
+        let mut block = Block::default()
             .borders(ratatui::widgets::Borders::ALL)
             .border_style(Style::default().fg(self.theme.accent))
             .title(Span::styled(title, Style::default().fg(self.theme.accent)))
             .style(Style::default().bg(self.theme.bg));
+        if let Some(summary) = &summary {
+            block = block.title_top(
+                Line::from(Span::styled(
+                    format!(" {summary} "),
+                    Style::default().fg(self.theme.dim),
+                ))
+                .alignment(Alignment::Right),
+            );
+        }
 
         if self.browser.entries.is_empty() {
             let message = if self.browser.cwd == HOME_URI {
@@ -3522,16 +3570,26 @@ impl App {
             Some(filter) => filter,
             None => return,
         };
+        let summary = self.filter_summary(filter);
         let title = format!(
             "{}{} ",
             self.filter_title(),
             if self.index_loading { "…" } else { "" }
         );
-        let block = Block::default()
+        let mut block = Block::default()
             .borders(ratatui::widgets::Borders::ALL)
             .border_style(Style::default().fg(self.theme.accent))
             .title(Span::styled(title, Style::default().fg(self.theme.accent)))
             .style(Style::default().bg(self.theme.bg));
+        if let Some(summary) = &summary {
+            block = block.title_top(
+                Line::from(Span::styled(
+                    format!(" {summary} "),
+                    Style::default().fg(self.theme.dim),
+                ))
+                .alignment(Alignment::Right),
+            );
+        }
 
         if matches!(filter.level, FilterLevel::Tracks { .. }) {
             if filter.songs.is_empty() {
@@ -4356,6 +4414,17 @@ fn spectrum_color(level: f32) -> ratatui::style::Color {
         (g1 as f32 + (g2 as f32 - g1 as f32) * fraction).round() as u8,
         (b1 as f32 + (b2 as f32 - b1 as f32) * fraction).round() as u8,
     )
+}
+
+fn count_label(count: usize, singular: &str, plural: &str) -> Option<String> {
+    if count == 0 {
+        None
+    } else {
+        Some(format!(
+            "{count} {}",
+            if count == 1 { singular } else { plural }
+        ))
+    }
 }
 
 /// Apply the US-layout Shift mapping when terminals report the base key plus
