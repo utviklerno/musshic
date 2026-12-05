@@ -3477,10 +3477,32 @@ impl App {
             format!("   vol {:.0}%", self.volume * 100.0),
             Style::default().fg(self.theme.dim),
         ));
-        frame.render_widget(
-            Paragraph::new(Line::from(spans)).style(Style::default().bg(self.theme.bg)),
-            area,
-        );
+
+        let quit_width = hint_width("q", "Quit");
+        if area.width as usize > quit_width + 12 {
+            let chunks = Layout::default()
+                .direction(Direction::Horizontal)
+                .constraints([
+                    Constraint::Min(1),
+                    Constraint::Length((quit_width + 1) as u16),
+                ])
+                .split(area);
+            frame.render_widget(
+                Paragraph::new(Line::from(spans)).style(Style::default().bg(self.theme.bg)),
+                chunks[0],
+            );
+            let mut quit_spans = vec![Span::raw(" ")];
+            quit_spans.extend(hint_spans("q", "Quit"));
+            frame.render_widget(
+                Paragraph::new(Line::from(quit_spans)).style(Style::default().bg(self.theme.bg)),
+                chunks[1],
+            );
+        } else {
+            frame.render_widget(
+                Paragraph::new(Line::from(spans)).style(Style::default().bg(self.theme.bg)),
+                area,
+            );
+        }
     }
 
     fn browser_summary(&self) -> Option<String> {
@@ -3970,16 +3992,13 @@ impl App {
 
     fn draw_footer(&self, frame: &mut Frame, area: Rect) {
         if self.shift_held {
-            let text = " Shift held · ← Skip 10 seconds left      → Skip 10 seconds right";
-            frame.render_widget(
-                Paragraph::new(Line::from(Span::styled(
-                    text,
-                    Style::default()
-                        .fg(self.theme.accent)
-                        .add_modifier(Modifier::BOLD),
-                )))
-                .style(Style::default().bg(self.theme.bg)),
+            render_hints(
+                frame,
                 area,
+                &[
+                    ("←", "Skip 10 Seconds Left"),
+                    ("→", "Skip 10 Seconds Right"),
+                ],
             );
             return;
         }
@@ -3999,19 +4018,33 @@ impl App {
             );
             return;
         }
-        let hints = if self.filter.is_some() {
-            " filter · backspace back · j/k/pgup/pgdn move · enter open/play · F1 search · shift+←/→ ±10s · esc close".to_string()
+        if self.filter.is_some() {
+            render_hints(
+                frame,
+                area,
+                &[
+                    ("Bksp", "Back"),
+                    ("Ent", "Open/Play"),
+                    ("F1", "Search"),
+                    ("Ins", "Like"),
+                    ("F10", "Help"),
+                ],
+            );
         } else {
-            " ←/→ history · shift+←/→ ±10s · j/k move · enter open/play · Ins like · F1 search · F2 liked · F3 albums · F10 help · q quit".to_string()
-        };
-        frame.render_widget(
-            Paragraph::new(Line::from(Span::styled(
-                hints,
-                Style::default().fg(self.theme.dim),
-            )))
-            .style(Style::default().bg(self.theme.bg)),
-            area,
-        );
+            render_hints(
+                frame,
+                area,
+                &[
+                    ("Spc", "Pause"),
+                    ("Ent", "Open/Play"),
+                    ("F1", "Search"),
+                    ("F2", "Liked"),
+                    ("F3", "Albums"),
+                    ("Ins", "Like"),
+                    ("F10", "Help"),
+                ],
+            );
+        }
     }
 
     fn draw_popup(&self, frame: &mut Frame, area: Rect) {
@@ -4581,6 +4614,48 @@ fn level_artist(level: &FilterLevel) -> String {
         FilterLevel::Albums { artist } => artist.clone(),
         _ => String::new(),
     }
+}
+
+const HINT_KEY_BG: ratatui::style::Color = ratatui::style::Color::Rgb(0x33, 0x33, 0x33);
+const HINT_DESC_BG: ratatui::style::Color = ratatui::style::Color::Rgb(0x11, 0x11, 0x11);
+const HINT_FG: ratatui::style::Color = ratatui::style::Color::Rgb(0xee, 0xee, 0xee);
+
+fn hint_width(key: &str, description: &str) -> usize {
+    key.chars().count() + description.chars().count() + 4
+}
+
+fn hint_spans(key: &str, description: &str) -> Vec<Span<'static>> {
+    vec![
+        Span::styled(
+            format!(" {key} "),
+            Style::default()
+                .bg(HINT_KEY_BG)
+                .fg(HINT_FG)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(
+            format!(" {description} "),
+            Style::default().bg(HINT_DESC_BG).fg(HINT_FG),
+        ),
+    ]
+}
+
+fn render_hints(frame: &mut Frame, area: Rect, pairs: &[(&str, &str)]) {
+    let mut spans: Vec<Span<'static>> = Vec::new();
+    let mut width = 0;
+    for (index, (key, description)) in pairs.iter().enumerate() {
+        let separator = usize::from(index > 0);
+        let needed = hint_width(key, description) + separator;
+        if width + needed > area.width as usize && !spans.is_empty() {
+            break;
+        }
+        if separator == 1 {
+            spans.push(Span::raw(" "));
+        }
+        spans.extend(hint_spans(key, description));
+        width += needed;
+    }
+    frame.render_widget(Paragraph::new(Line::from(spans)), area);
 }
 
 fn spectrum_color(level: f32) -> ratatui::style::Color {
