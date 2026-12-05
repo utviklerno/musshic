@@ -3646,7 +3646,7 @@ impl App {
                     };
                     ListItem::new(Line::from(vec![
                         Span::styled(heart, Style::default().fg(self.theme.error)),
-                        Span::styled("▸  ", Style::default().fg(self.theme.dim)),
+                        Span::styled("▸   ", Style::default().fg(self.theme.dim)),
                         Span::styled(name, Style::default().fg(self.theme.accent)),
                     ]))
                 } else {
@@ -3656,19 +3656,21 @@ impl App {
                         .map(|seconds| format_time(*seconds))
                         .unwrap_or_else(|| "--:--".into());
                     let heart_glyph = "\u{f004}";
+                    // 2 leading spaces, a 4-column emoji, then name.
+                    let left_width = 6;
                     // 7 for the duration, three spaces, one for the heart.
                     let right_width = 11;
                     let name = fit_name(
                         &display_title(&entry.name),
-                        row_width.saturating_sub(5 + right_width + 1),
+                        row_width.saturating_sub(left_width + right_width + 1),
                     );
-                    let used = 5 + name.chars().count();
+                    let used = left_width + name.chars().count();
                     let gap = row_width
                         .saturating_sub(used + right_width)
                         .max(1);
                     ListItem::new(Line::from(vec![
                         Span::raw("  "),
-                        Span::styled("♪  ", Style::default().fg(self.theme.dim)),
+                        Span::styled("🎵  ", Style::default().fg(self.theme.dim)),
                         Span::styled(name, Style::default().fg(self.theme.fg)),
                         Span::raw(" ".repeat(gap)),
                         Span::styled(
@@ -3841,7 +3843,7 @@ impl App {
                         if liked { "\u{f004} " } else { "  " },
                         Style::default().fg(self.theme.error),
                     ),
-                    Span::styled("▸  ", Style::default().fg(self.theme.dim)),
+                    Span::styled("▸   ", Style::default().fg(self.theme.dim)),
                     Span::styled(
                         display_title(&row.label),
                         Style::default().fg(self.theme.fg),
@@ -4099,9 +4101,9 @@ impl App {
                     .filter_map(|position| index.entries.get(*position))
                     .map(|entry| {
                         let (icon, color, label) = if entry.is_dir {
-                            ("▸  ", self.theme.accent, format!("{}/", entry.rel))
+                            ("▸   ", self.theme.accent, format!("{}/", entry.rel))
                         } else {
-                            ("♪  ", self.theme.fg, entry.rel.clone())
+                            ("🎵  ", self.theme.fg, entry.rel.clone())
                         };
                         ListItem::new(Line::from(vec![
                             Span::styled(icon, Style::default().fg(self.theme.dim)),
