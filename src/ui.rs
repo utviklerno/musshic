@@ -3726,7 +3726,7 @@ impl App {
             };
             spans.push(Span::styled(" ", Style::default()));
             spans.push(Span::styled(icon, Style::default().fg(color)));
-            spans.push(Span::styled(
+            spans.extend(name_spans(
                 self.title(&track.title),
                 Style::default()
                     .fg(self.theme.fg)
@@ -3845,7 +3845,10 @@ impl App {
         let mut block = Block::default()
             .borders(ratatui::widgets::Borders::ALL)
             .border_style(Style::default().fg(self.theme.accent))
-            .title(Span::styled(title, Style::default().fg(self.theme.accent)))
+            .title(Line::from(name_spans(
+                title,
+                Style::default().fg(self.theme.accent),
+            )))
             .style(Style::default().bg(self.theme.bg));
         if let Some(summary) = &summary {
             block = block.title_top(
@@ -3903,15 +3906,19 @@ impl App {
                         format!("{}/", self.title(&entry.name))
                     };
                     if is_virtual(&entry.path) || entry.name == ".." {
-                        ListItem::new(Line::from(vec![
+                        let mut spans = vec![
                             Span::raw(" "),
                             Span::styled(
                                 self.icons.folder_cell,
                                 Style::default().fg(self.theme.dim),
                             ),
-                            Span::styled(name, Style::default().fg(self.theme.accent)),
-                            Span::raw(" "),
-                        ]))
+                        ];
+                        spans.extend(name_spans(
+                            name,
+                            Style::default().fg(self.theme.accent),
+                        ));
+                        spans.push(Span::raw(" "));
+                        ListItem::new(Line::from(spans))
                     } else {
                         let left_width = 1 + self.icons.cell_width;
                         let right_width = 3;
@@ -3928,20 +3935,24 @@ impl App {
                         } else {
                             self.icons.heart_off
                         };
-                        ListItem::new(Line::from(vec![
+                        let mut spans = vec![
                             Span::raw(" "),
                             Span::styled(
                                 self.icons.folder_cell,
                                 Style::default().fg(self.theme.dim),
                             ),
-                            Span::styled(name, Style::default().fg(self.theme.accent)),
-                            Span::raw(" ".repeat(gap)),
-                            Span::styled(
-                                heart,
-                                Style::default().fg(self.heart_color(liked)),
-                            ),
-                            Span::raw("  "),
-                        ]))
+                        ];
+                        spans.extend(name_spans(
+                            name,
+                            Style::default().fg(self.theme.accent),
+                        ));
+                        spans.push(Span::raw(" ".repeat(gap)));
+                        spans.push(Span::styled(
+                            heart,
+                            Style::default().fg(self.heart_color(liked)),
+                        ));
+                        spans.push(Span::raw("  "));
+                        ListItem::new(Line::from(spans))
                     }
                 } else {
                     let duration = self
@@ -3966,22 +3977,26 @@ impl App {
                     let gap = row_width
                         .saturating_sub(used + right_width)
                         .max(1);
-                    ListItem::new(Line::from(vec![
+                    let mut spans = vec![
                         Span::raw(" "),
-                        Span::styled(self.icons.track_cell, Style::default().fg(self.theme.dim)),
-                        Span::styled(name, Style::default().fg(self.theme.fg)),
-                        Span::raw(" ".repeat(gap)),
                         Span::styled(
-                            format!("{duration:>7}"),
+                            self.icons.track_cell,
                             Style::default().fg(self.theme.dim),
                         ),
-                        Span::raw(" "),
-                        Span::styled(
-                            heart_glyph,
-                            Style::default().fg(self.heart_color(liked)),
-                        ),
-                        Span::raw("  "),
-                    ]))
+                    ];
+                    spans.extend(name_spans(name, Style::default().fg(self.theme.fg)));
+                    spans.push(Span::raw(" ".repeat(gap)));
+                    spans.push(Span::styled(
+                        format!("{duration:>7}"),
+                        Style::default().fg(self.theme.dim),
+                    ));
+                    spans.push(Span::raw(" "));
+                    spans.push(Span::styled(
+                        heart_glyph,
+                        Style::default().fg(self.heart_color(liked)),
+                    ));
+                    spans.push(Span::raw("  "));
+                    ListItem::new(Line::from(spans))
                 }
             })
             .collect();
@@ -4061,7 +4076,7 @@ impl App {
                         .get(&self.duration_key(&track.path))
                         .map(|seconds| format_time(*seconds))
                         .unwrap_or_else(|| "--:--".into());
-                    ListItem::new(Line::from(vec![
+                    let mut spans = vec![
                         Span::raw(" "),
                         Span::styled(
                             format!("{:>3} ", index + 1),
@@ -4071,20 +4086,21 @@ impl App {
                             if playing { self.icons.play } else { "  " },
                             Style::default().fg(self.theme.accent),
                         ),
-                        Span::styled(
-                            self.title(&track.title),
-                            Style::default().fg(if playing {
-                                self.theme.accent
-                            } else {
-                                self.theme.fg
-                            }),
-                        ),
-                        Span::styled(
-                            format!("  {duration}"),
-                            Style::default().fg(self.theme.dim),
-                        ),
-                        Span::raw(" "),
-                    ]))
+                    ];
+                    spans.extend(name_spans(
+                        self.title(&track.title),
+                        Style::default().fg(if playing {
+                            self.theme.accent
+                        } else {
+                            self.theme.fg
+                        }),
+                    ));
+                    spans.push(Span::styled(
+                        format!("  {duration}"),
+                        Style::default().fg(self.theme.dim),
+                    ));
+                    spans.push(Span::raw(" "));
+                    ListItem::new(Line::from(spans))
                 })
                 .collect();
             let list = List::new(items)
@@ -4128,15 +4144,16 @@ impl App {
             .map(|row| {
                 let label = self.title(&row.label);
                 let Some(path) = &row.path else {
-                    return ListItem::new(Line::from(vec![
+                    let mut spans = vec![
                         Span::raw(" "),
                         Span::styled(
                             self.icons.folder_cell,
                             Style::default().fg(self.theme.dim),
                         ),
-                        Span::styled(label, Style::default().fg(self.theme.fg)),
-                        Span::raw(" "),
-                    ]));
+                    ];
+                    spans.extend(name_spans(label, Style::default().fg(self.theme.fg)));
+                    spans.push(Span::raw(" "));
+                    return ListItem::new(Line::from(spans));
                 };
                 let liked = self.likes.is_album_liked(path);
                 let left_width = 1 + self.icons.cell_width;
@@ -4154,17 +4171,21 @@ impl App {
                 } else {
                     self.icons.heart_off
                 };
-                ListItem::new(Line::from(vec![
+                let mut spans = vec![
                     Span::raw(" "),
                     Span::styled(
                         self.icons.folder_cell,
                         Style::default().fg(self.theme.dim),
                     ),
-                    Span::styled(label, Style::default().fg(self.theme.fg)),
-                    Span::raw(" ".repeat(gap)),
-                    Span::styled(heart, Style::default().fg(self.heart_color(liked))),
-                    Span::raw("  "),
-                ]))
+                ];
+                spans.extend(name_spans(label, Style::default().fg(self.theme.fg)));
+                spans.push(Span::raw(" ".repeat(gap)));
+                spans.push(Span::styled(
+                    heart,
+                    Style::default().fg(self.heart_color(liked)),
+                ));
+                spans.push(Span::raw("  "));
+                ListItem::new(Line::from(spans))
             })
             .collect();
         let list = List::new(items)
@@ -4377,12 +4398,13 @@ impl App {
                         } else {
                             (self.icons.track_cell, self.theme.fg, self.rel_title(&entry.rel))
                         };
-                        ListItem::new(Line::from(vec![
+                        let mut spans = vec![
                             Span::raw(" "),
                             Span::styled(icon, Style::default().fg(self.theme.dim)),
-                            Span::styled(label, Style::default().fg(color)),
-                            Span::raw(" "),
-                        ]))
+                        ];
+                        spans.extend(name_spans(label, Style::default().fg(color)));
+                        spans.push(Span::raw(" "));
+                        ListItem::new(Line::from(spans))
                     })
                     .collect();
                 if items.is_empty() {
@@ -5076,6 +5098,36 @@ fn fit_name(value: &str, max: usize) -> String {
     }
 }
 
+const PAREN_GREY: Color = Color::Rgb(0x77, 0x77, 0x77);
+
+/// Split a title so balanced `( ... )` groups, including the parentheses,
+/// render in grey while the rest keeps the caller's style.
+fn name_spans(text: String, base: Style) -> Vec<Span<'static>> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut spans = Vec::new();
+    let mut plain = String::new();
+    let mut index = 0;
+    while index < chars.len() {
+        if chars[index] == '(' {
+            if let Some(offset) = chars[index + 1..].iter().position(|&c| c == ')') {
+                if !plain.is_empty() {
+                    spans.push(Span::styled(std::mem::take(&mut plain), base));
+                }
+                let group: String = chars[index..=index + offset + 1].iter().collect();
+                spans.push(Span::styled(group, base.fg(PAREN_GREY)));
+                index += offset + 2;
+                continue;
+            }
+        }
+        plain.push(chars[index]);
+        index += 1;
+    }
+    if !plain.is_empty() {
+        spans.push(Span::styled(plain, base));
+    }
+    spans
+}
+
 fn display_title(value: &str) -> String {
     value.replace('_', " ")
 }
@@ -5248,7 +5300,8 @@ fn centered_rect(percent_x: u16, percent_y: u16, area: Rect) -> Rect {
 
 #[cfg(test)]
 mod tests {
-    use super::{clean_title, natural_cmp};
+    use super::{clean_title, name_spans, natural_cmp, PAREN_GREY};
+    use ratatui::style::Style;
 
     #[test]
     fn clean_titles_strip_release_noise() {
@@ -5262,6 +5315,27 @@ mod tests {
         assert_eq!(clean_title("Song (Live)"), "Song (Live)");
         assert_eq!(clean_title("Song [feat. Artist]"), "Song [feat. Artist]");
         assert_eq!(clean_title("my_song_name"), "my song name");
+    }
+
+    #[test]
+    fn parentheses_are_grey_including_the_brackets() {
+        let spans = name_spans(
+            "01 - Personal Jesus ( Pump mix )".to_string(),
+            Style::default(),
+        );
+        assert_eq!(spans.len(), 2);
+        assert_eq!(spans[0].content, "01 - Personal Jesus ");
+        assert_eq!(spans[1].content, "( Pump mix )");
+        assert_eq!(spans[1].style.fg, Some(PAREN_GREY));
+
+        let spans = name_spans("A (x) B (y)".to_string(), Style::default());
+        assert_eq!(spans.len(), 4);
+        assert_eq!(spans[1].style.fg, Some(PAREN_GREY));
+        assert_eq!(spans[3].style.fg, Some(PAREN_GREY));
+
+        let spans = name_spans("unclosed ( bracket".to_string(), Style::default());
+        assert_eq!(spans.len(), 1);
+        assert_eq!(spans[0].content, "unclosed ( bracket");
     }
 
     #[test]
