@@ -1561,6 +1561,7 @@ impl App {
             }
             KeyCode::Char('?') | KeyCode::F(1) => self.open_fuzzy_search(),
             KeyCode::F(2) => self.open_liked_songs(),
+            KeyCode::F(3) => self.open_liked_albums(),
             KeyCode::F(10) => self.popup = Some(Popup::Help),
             _ => {}
         }
@@ -2198,6 +2199,13 @@ impl App {
             return;
         }
         self.navigate_virtual(LIKED_SONGS_URI, "Liked songs");
+    }
+
+    fn open_liked_albums(&mut self) {
+        if self.browser.cwd == LIKED_ALBUMS_URI {
+            return;
+        }
+        self.navigate_virtual(LIKED_ALBUMS_URI, "Liked albums");
     }
 
     fn open_fuzzy_search(&mut self) {
@@ -3550,7 +3558,7 @@ impl App {
                     } else {
                         self.likes.is_song_liked(&entry.path)
                     };
-                let heart = if liked { "♥ " } else { "  " };
+                let heart = if liked { "\u{f004} " } else { "  " };
                 if entry.is_dir {
                     let name = if is_virtual(&entry.path)
                         || self.browser.cwd == LIKED_ALBUMS_URI
@@ -3570,7 +3578,7 @@ impl App {
                         .get(&self.duration_key(&entry.path))
                         .map(|seconds| format_time(*seconds))
                         .unwrap_or_else(|| "--:--".into());
-                    let heart_glyph = "♥";
+                    let heart_glyph = "\u{f004}";
                     // 7 for the duration, three spaces, one for the heart.
                     let right_width = 11;
                     let name = fit_name(
@@ -3683,7 +3691,7 @@ impl App {
                         .unwrap_or_else(|| "--:--".into());
                     ListItem::new(Line::from(vec![
                         Span::styled(
-                            if liked { "♥ " } else { "  " },
+                            if liked { "\u{f004} " } else { "  " },
                             Style::default().fg(self.theme.error),
                         ),
                         Span::styled(
@@ -3755,7 +3763,7 @@ impl App {
                     .unwrap_or(false);
                 ListItem::new(Line::from(vec![
                     Span::styled(
-                        if liked { "♥ " } else { "  " },
+                        if liked { "\u{f004} " } else { "  " },
                         Style::default().fg(self.theme.error),
                     ),
                     Span::styled("▸  ", Style::default().fg(self.theme.dim)),
@@ -3942,7 +3950,7 @@ impl App {
         let hints = if self.filter.is_some() {
             " filter · backspace back · j/k/pgup/pgdn move · enter open/play · F1 search · shift+←/→ ±10s · esc close".to_string()
         } else {
-            " ←/→ history · shift+←/→ ±10s · j/k move · enter open/play · Shift+L like · F1 search · F2 liked · F10 help · m menu · q quit".to_string()
+            " ←/→ history · shift+←/→ ±10s · j/k move · enter open/play · Shift+L like · F1 search · F2 liked songs · F3 liked albums · F10 help · m menu · q quit".to_string()
         };
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
@@ -4421,6 +4429,7 @@ impl App {
                     Line::from("Shift+R          unlike track / album"),
                     Line::from("F1               fuzzy search the library"),
                     Line::from("F2               liked songs"),
+                    Line::from("F3               liked albums"),
                     Line::from("F10              in-app help"),
                     Line::from("?                search alias"),
                     Line::from("f / F            filter the library (artist/album/last added)"),
