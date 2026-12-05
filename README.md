@@ -234,6 +234,16 @@ Liked albums open the album folder, with Back returning to the liked list.
 `Resources` is now in the `m` menu rather than on a direct key, because
 `Shift+R` removes likes.
 
+## Searching
+
+Press `?` to open a compact search field. The current list filters live as you
+type — albums, folders or tracks, depending on the view.
+
+- `Enter` leaves the search field and keeps the filtered result.
+- `Esc` clears the result and restores the full list.
+- `?` again reopens the search with the current query.
+- `F1` (or Help in the `m` menu) opens the key reference.
+
 ## Filter
 
 Press `f` (or `F`) to open the ordering modal:
@@ -490,7 +500,8 @@ the same directory.
 | `r` | refresh current listing / reindex filter (bypasses cache) |
 | `v` | toggle spectrum |
 | `g` / `G` | first / last entry |
-| `?` | in-app help |
+| `?` | search the current list |
+| `F1` | in-app help |
 | `q` | quit |
 
 Holding Shift replaces the footer hints with “← Skip 10 seconds left” and
@@ -501,7 +512,6 @@ still show the message when the Shift+arrow is pressed.
 
 - One host per session; switching hosts means restarting.
 - No queue view; playback order is the list you started from.
-- No search or incremental filter yet.
 - Browser is sandboxed to resources; playlists and likes are trusted user data.
 - Hidden files and directories are not listed.
 - Folder listings are cached for the session; use `r` or Refresh inventory to
