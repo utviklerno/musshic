@@ -3661,8 +3661,8 @@ impl App {
             Span::styled(
                 " Musshic ",
                 Style::default()
-                    .bg(HEADER_BG)
-                    .fg(self.theme.accent)
+                    .bg(self.theme.accent)
+                    .fg(self.theme.bg)
                     .add_modifier(Modifier::BOLD),
             ),
             Span::styled(
@@ -4853,7 +4853,7 @@ fn level_artist(level: &FilterLevel) -> String {
     }
 }
 
-const HEADER_BG: ratatui::style::Color = ratatui::style::Color::Rgb(0x22, 0x22, 0x22);
+const HEADER_BG: ratatui::style::Color = ratatui::style::Color::Rgb(0x33, 0x33, 0x33);
 const HEART_LIKED: ratatui::style::Color = ratatui::style::Color::Rgb(0x99, 0x22, 0x22);
 const HINT_KEY_BG: ratatui::style::Color = ratatui::style::Color::Rgb(0x33, 0x33, 0x33);
 const HINT_DESC_BG: ratatui::style::Color = ratatui::style::Color::Rgb(0x11, 0x11, 0x11);
