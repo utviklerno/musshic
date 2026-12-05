@@ -3654,11 +3654,6 @@ impl App {
                     } else {
                         self.likes.is_song_liked(&entry.path)
                     };
-                let heart = if liked {
-                    self.icons.heart_cell
-                } else {
-                    self.icons.heart_cell_off
-                };
                 if entry.is_dir {
                     let name = if is_virtual(&entry.path)
                         || self.browser.cwd == LIKED_ALBUMS_URI
@@ -3668,7 +3663,7 @@ impl App {
                         format!("{}/", display_title(&entry.name))
                     };
                     ListItem::new(Line::from(vec![
-                        Span::styled(heart, Style::default().fg(self.heart_color(liked))),
+                        Span::raw("  "),
                         Span::styled(self.icons.folder_cell, Style::default().fg(self.theme.dim)),
                         Span::styled(name, Style::default().fg(self.theme.accent)),
                     ]))
@@ -3683,8 +3678,8 @@ impl App {
                     } else {
                         self.icons.heart_off
                     };
-                    // 2 leading spaces, a 4-column icon, then name.
-                    let left_width = 6;
+                    // 2 leading spaces, then the icon cell.
+                    let left_width = 2 + self.icons.cell_width;
                     // 7 for the duration, three spaces, one for the heart.
                     let right_width = 11;
                     let name = fit_name(
@@ -3784,21 +3779,13 @@ impl App {
                         .current_track()
                         .map(|current| current.path == track.path)
                         .unwrap_or(false);
-                    let liked = self.likes.is_song_liked(&track.path);
                     let duration = self
                         .durations
                         .get(&self.duration_key(&track.path))
                         .map(|seconds| format_time(*seconds))
                         .unwrap_or_else(|| "--:--".into());
                     ListItem::new(Line::from(vec![
-                        Span::styled(
-                            if liked {
-                                self.icons.heart_cell
-                            } else {
-                                self.icons.heart_cell_off
-                            },
-                            Style::default().fg(self.heart_color(liked)),
-                        ),
+                        Span::raw("  "),
                         Span::styled(
                             format!("{:>3} ", index + 1),
                             Style::default().fg(self.theme.dim),
@@ -3860,20 +3847,8 @@ impl App {
             .rows
             .iter()
             .map(|row| {
-                let liked = row
-                    .path
-                    .as_ref()
-                    .map(|path| self.likes.is_album_liked(path))
-                    .unwrap_or(false);
                 ListItem::new(Line::from(vec![
-                    Span::styled(
-                        if liked {
-                            self.icons.heart_cell
-                        } else {
-                            self.icons.heart_cell_off
-                        },
-                        Style::default().fg(self.heart_color(liked)),
-                    ),
+                    Span::raw("  "),
                     Span::styled(self.icons.folder_cell, Style::default().fg(self.theme.dim)),
                     Span::styled(
                         display_title(&row.label),

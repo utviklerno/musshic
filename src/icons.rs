@@ -16,14 +16,12 @@ pub struct Icons {
     pub heart: &'static str,
     /// Outlined heart used when a row is not a favourite.
     pub heart_off: &'static str,
-    /// Filled heart followed by a space, for the left marker column.
-    pub heart_cell: &'static str,
-    /// Outlined heart followed by a space, for the left marker column.
-    pub heart_cell_off: &'static str,
-    /// Four-column icon cell for folders.
+    /// Icon followed by spacing, for folder rows.
     pub folder_cell: &'static str,
-    /// Four-column icon cell for tracks.
+    /// Icon followed by spacing, for track rows.
     pub track_cell: &'static str,
+    /// Display width of both icon cells.
+    pub cell_width: usize,
     pub play: &'static str,
     pub pause: &'static str,
     pub stop: &'static str,
@@ -51,10 +49,9 @@ impl Icons {
                 nerd,
                 heart: "\u{f004}",
                 heart_off: "\u{eb05}",
-                heart_cell: "\u{f004} ",
-                heart_cell_off: "\u{eb05} ",
-                folder_cell: "\u{ea83}   ",
-                track_cell: "\u{ec1b}   ",
+                folder_cell: "\u{ea83} ",
+                track_cell: "\u{ec1b} ",
+                cell_width: 2,
                 play: "\u{f04b} ",
                 pause: "\u{f04c} ",
                 stop: "\u{f04d} ",
@@ -67,10 +64,9 @@ impl Icons {
                 nerd,
                 heart: "\u{2665}",
                 heart_off: "\u{2661}",
-                heart_cell: "\u{2665} ",
-                heart_cell_off: "\u{2661} ",
                 folder_cell: "\u{25b8}   ",
                 track_cell: "\u{1f3b5}  ",
+                cell_width: 4,
                 play: "\u{25b6} ",
                 pause: "\u{23f8} ",
                 stop: "\u{25a0} ",
@@ -219,8 +215,6 @@ mod tests {
         for cell in [
             icons.heart,
             icons.heart_off,
-            icons.heart_cell,
-            icons.heart_cell_off,
             icons.folder_cell,
             icons.track_cell,
             icons.play,
