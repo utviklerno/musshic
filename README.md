@@ -243,6 +243,8 @@ searches **folders and audio tracks**, with folders listed first and then
 tracks.
 
 - Typing filters live; multiple words are matched together.
+- Direct matches rank above loose fuzzy matches; among direct hits, folders
+  come before tracks.
 - `↑` / `↓` (or PageUp/PageDown) move through results; `Enter` opens.
 - Opening a folder navigates to it.
 - Opening a track navigates to its album folder and plays the track.

@@ -161,25 +161,28 @@ fn subsequence_score(query: &str, text: &str) -> Option<i32> {
 fn score_token(token: &str, entry: &SearchEntry) -> Option<i32> {
     let name = entry.name.to_lowercase();
     let rel = entry.rel.to_lowercase();
-    let mut best = if name == token {
+
+    let mut score = if name == token {
         Some(1200)
     } else if name.starts_with(token) {
         Some(1000 - (name.len().saturating_sub(token.len())).min(100) as i32)
     } else if let Some(position) = name.find(token) {
-        Some(800 - position.min(100) as i32)
+        let boundary = position == 0
+            || matches!(
+                name[..position].chars().next_back(),
+                Some(' ' | '-' | '_' | '.' | '/')
+            );
+        Some(800 + if boundary { 120 } else { 0 } - position.min(100) as i32)
     } else {
+        // Loose subsequences are useful, but only within the entry's name.
         subsequence_score(token, &name)
     };
 
-    let rel_score = if rel.contains(token) {
-        Some(300)
-    } else {
-        subsequence_score(token, &rel)
-    };
-    if let Some(score) = rel_score {
-        best = Some(best.unwrap_or(0).max(score));
+    // A contiguous path match helps, but scattered path letters are too noisy.
+    if rel.contains(token) {
+        score = Some(score.unwrap_or(0).max(250));
     }
-    best
+    score
 }
 
 pub fn search(index: &SearchIndex, query: &str, limit: usize) -> Vec<usize> {
@@ -187,25 +190,101 @@ pub fn search(index: &SearchIndex, query: &str, limit: usize) -> Vec<usize> {
         .split_whitespace()
         .map(|token| token.to_lowercase())
         .collect();
-    let mut hits: Vec<(bool, i32, String, usize)> = index
+    let mut hits: Vec<(bool, bool, i32, String, usize)> = index
         .entries
         .iter()
         .enumerate()
         .filter_map(|(position, entry)| {
+            let name = entry.name.to_lowercase();
+            let rel = entry.rel.to_lowercase();
             let mut total = 0;
             for token in &tokens {
                 total += score_token(token, entry)?;
             }
-            Some((entry.is_dir, total, entry.rel.to_lowercase(), position))
+            if entry.is_dir {
+                total += 25;
+            }
+            // "direct" means every token appears contiguously somewhere.
+            // Direct matches always outrank loose fuzzy matches, so a real
+            // "Everybody Hurts" track is not buried under fuzzy folders.
+            let direct = tokens
+                .iter()
+                .all(|token| name.contains(token) || rel.contains(token));
+            Some((direct, entry.is_dir, total, rel, position))
         })
         .collect();
 
-    // Folders are always listed before tracks; within each group rank by score.
     hits.sort_by(|a, b| {
-        b.0.cmp(&a.0)
-            .then_with(|| b.1.cmp(&a.1))
-            .then_with(|| a.2.cmp(&b.2))
+        b.0.cmp(&a.0)                       // direct matches first
+            .then_with(|| b.1.cmp(&a.1))    // then folders before tracks
+            .then_with(|| b.2.cmp(&a.2))    // then score
+            .then_with(|| a.3.cmp(&b.3))
     });
     hits.truncate(limit);
-    hits.into_iter().map(|(_, _, _, position)| position).collect()
+    hits.into_iter().map(|(_, _, _, _, position)| position).collect()
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(path: &str, name: &str, is_dir: bool) -> SearchEntry {
+        SearchEntry {
+            path: path.into(),
+            rel: path.into(),
+            name: name.into(),
+            is_dir,
+            mtime: 0.0,
+        }
+    }
+
+    #[test]
+    fn strong_track_beats_weak_folder() {
+        let root = "/music".to_string();
+        let entries = vec![
+            entry(
+                "House Under Red Trees",
+                "House Under Red Trees",
+                true,
+            ),
+            entry(
+                "REM/Everybody Hurts.mp3",
+                "Everybody Hurts.mp3",
+                false,
+            ),
+        ];
+        let index = SearchIndex { root, entries };
+        let results = search(&index, "hurts", 10);
+        assert_eq!(results.first().copied(), Some(1), "track should win");
+    }
+
+    #[test]
+    fn track_direct_beats_many_fuzzy_folders() {
+        let root = "/music".to_string();
+        let mut entries = Vec::new();
+        for i in 0..100 {
+            entries.push(entry(
+                &format!("House Under Red Trees {i}"),
+                &format!("House Under Red Trees {i}"),
+                true,
+            ));
+        }
+        entries.push(entry("REM/Everybody Hurts.mp3", "Everybody Hurts.mp3", false));
+        let index = SearchIndex { root, entries };
+        let results = search(&index, "hurts", 250);
+        assert_eq!(results.first().copied(), Some(100), "direct track should be first");
+    }
+
+    #[test]
+    fn exact_folder_still_comes_first() {
+        let root = "/music".to_string();
+        let entries = vec![
+            entry("Hurts", "Hurts", true),
+            entry("REM/Everybody Hurts.mp3", "Everybody Hurts.mp3", false),
+        ];
+        let index = SearchIndex { root, entries };
+        let results = search(&index, "hurts", 10);
+        assert_eq!(results.first().copied(), Some(0), "exact folder should win");
+    }
 }
