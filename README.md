@@ -199,6 +199,8 @@ Home
 - A folder view lists child folders and loose tracks together; folders first.
 - Folder and album headers show a right-aligned count — `8 tracks` or
   `3 Folders` — whichever is the majority inside that list.
+- Track rows show the duration and favourite state at the far right: `♥` for
+  liked, `♡` for not liked.
 - `Enter` on a child folder drills in; `Enter` on a track plays it.
 - The playback order is the visible track list, in display order, starting at
   the selected track. Navigating elsewhere does not rewrite it.

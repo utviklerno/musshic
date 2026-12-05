@@ -3530,6 +3530,7 @@ impl App {
             return;
         }
 
+        let row_width = area.width.saturating_sub(3) as usize;
         let items: Vec<ListItem> = self
             .browser
             .entries
@@ -3561,16 +3562,34 @@ impl App {
                         .get(&self.duration_key(&entry.path))
                         .map(|seconds| format_time(*seconds))
                         .unwrap_or_else(|| "--:--".into());
+                    let heart_glyph = if liked { "♥" } else { "♡" };
+                    // 7 for the duration, one space, one for the heart.
+                    let right_width = 9;
+                    let name = fit_name(
+                        &display_title(&entry.name),
+                        row_width.saturating_sub(4 + right_width + 1),
+                    );
+                    let used = 4 + name.chars().count();
+                    let gap = row_width
+                        .saturating_sub(used + right_width)
+                        .max(1);
                     ListItem::new(Line::from(vec![
-                        Span::styled(heart, Style::default().fg(self.theme.error)),
+                        Span::raw("  "),
                         Span::styled("♪ ", Style::default().fg(self.theme.dim)),
+                        Span::styled(name, Style::default().fg(self.theme.fg)),
+                        Span::raw(" ".repeat(gap)),
                         Span::styled(
-                            display_title(&entry.name),
-                            Style::default().fg(self.theme.fg),
-                        ),
-                        Span::styled(
-                            format!("  {duration}"),
+                            format!("{duration:>7}"),
                             Style::default().fg(self.theme.dim),
+                        ),
+                        Span::raw(" "),
+                        Span::styled(
+                            heart_glyph,
+                            Style::default().fg(if liked {
+                                self.theme.error
+                            } else {
+                                self.theme.dim
+                            }),
                         ),
                     ]))
                 }
@@ -3585,7 +3604,8 @@ impl App {
                     .fg(self.theme.fg)
                     .add_modifier(Modifier::BOLD),
             )
-            .highlight_symbol(" ");
+            .highlight_symbol(" ")
+            .highlight_spacing(ratatui::widgets::HighlightSpacing::Always);
         let visible = area.height.saturating_sub(2) as usize;
         let mut state = ListState::default();
         state.select(Some(self.browser.selected));
@@ -4597,6 +4617,19 @@ fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
         }
     }
     (a.len() - ai).cmp(&(b.len() - bi))
+}
+
+fn fit_name(value: &str, max: usize) -> String {
+    let count = value.chars().count();
+    if count <= max {
+        value.to_string()
+    } else if max <= 1 {
+        "…".to_string()
+    } else {
+        let mut text: String = value.chars().take(max - 1).collect();
+        text.push('…');
+        text
+    }
 }
 
 fn display_title(value: &str) -> String {
