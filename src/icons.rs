@@ -16,7 +16,8 @@ pub struct Icons {
     pub heart: &'static str,
     /// Outlined heart used when a row is not a favourite.
     pub heart_off: &'static str,
-    /// Icon followed by spacing, for folder rows.
+    /// Icon followed by spacing, for folder rows. Nerd Font glyphs often draw
+    /// wider than their advance, so the cell includes spare blank columns.
     pub folder_cell: &'static str,
     /// Icon followed by spacing, for track rows.
     pub track_cell: &'static str,
@@ -49,9 +50,9 @@ impl Icons {
                 nerd,
                 heart: "\u{f004}",
                 heart_off: "\u{eb05}",
-                folder_cell: "\u{ea83} ",
-                track_cell: "\u{ec1b} ",
-                cell_width: 2,
+                folder_cell: "\u{ea83}  ",
+                track_cell: "\u{ec1b}  ",
+                cell_width: 3,
                 play: "\u{f04b} ",
                 pause: "\u{f04c} ",
                 stop: "\u{f04d} ",

@@ -3848,7 +3848,7 @@ impl App {
                         ]))
                     } else {
                         let left_width = 1 + self.icons.cell_width;
-                        let right_width = 2;
+                        let right_width = 3;
                         let name = fit_name(
                             &name,
                             row_width.saturating_sub(left_width + right_width + 1),
@@ -3874,7 +3874,7 @@ impl App {
                                 heart,
                                 Style::default().fg(self.heart_color(liked)),
                             ),
-                            Span::raw(" "),
+                            Span::raw("  "),
                         ]))
                     }
                 } else {
@@ -3889,8 +3889,9 @@ impl App {
                         self.icons.heart_off
                     };
                     let left_width = 1 + self.icons.cell_width;
-                    // duration + one space + heart + right margin.
-                    let right_width = 10;
+                    // duration + one space + heart + two blank cells to clear
+                    // the heart glyph's right-side overhang.
+                    let right_width = 11;
                     let name = fit_name(
                         &display_title(&entry.name),
                         row_width.saturating_sub(left_width + right_width + 1),
@@ -3913,7 +3914,7 @@ impl App {
                             heart_glyph,
                             Style::default().fg(self.heart_color(liked)),
                         ),
-                        Span::raw(" "),
+                        Span::raw("  "),
                     ]))
                 }
             })
@@ -4073,7 +4074,7 @@ impl App {
                 };
                 let liked = self.likes.is_album_liked(path);
                 let left_width = 1 + self.icons.cell_width;
-                let right_width = 2;
+                let right_width = 3;
                 let label = fit_name(
                     &label,
                     row_width.saturating_sub(left_width + right_width + 1),
@@ -4096,7 +4097,7 @@ impl App {
                     Span::styled(label, Style::default().fg(self.theme.fg)),
                     Span::raw(" ".repeat(gap)),
                     Span::styled(heart, Style::default().fg(self.heart_color(liked))),
-                    Span::raw(" "),
+                    Span::raw("  "),
                 ]))
             })
             .collect();
