@@ -3695,14 +3695,14 @@ impl App {
     fn draw_header(&self, frame: &mut Frame, area: Rect) {
         let spans = vec![
             Span::styled(
-                " Musshic ",
+                " Musshic",
                 Style::default()
                     .bg(self.theme.accent)
                     .fg(self.theme.bg)
                     .add_modifier(Modifier::BOLD),
             ),
             Span::styled(
-                format!("{} ", self.transport.label),
+                format!(" {} ", self.transport.label),
                 Style::default()
                     .bg(HEADER_BG)
                     .fg(Color::White)
