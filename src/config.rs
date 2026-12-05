@@ -158,6 +158,8 @@ pub struct UiConfig {
     pub theme: String,
     #[serde(default = "default_visualizer")]
     pub visualizer: String,
+    #[serde(default = "default_icons")]
+    pub icons: String,
 }
 
 fn default_theme() -> String {
@@ -168,11 +170,16 @@ fn default_visualizer() -> String {
     "bars".into()
 }
 
+fn default_icons() -> String {
+    "auto".into()
+}
+
 impl Default for UiConfig {
     fn default() -> Self {
         Self {
             theme: default_theme(),
             visualizer: default_visualizer(),
+            icons: default_icons(),
         }
     }
 }

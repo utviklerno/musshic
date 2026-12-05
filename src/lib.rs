@@ -1,4 +1,5 @@
 pub mod config;
+pub mod icons;
 pub mod library;
 pub mod likes;
 pub mod mpris;

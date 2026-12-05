@@ -12,6 +12,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::config::{self, PlaybackConfig, ResourceConfig, ServerConfig, UiConfig};
+use crate::icons::Icons;
 use crate::library::{self, LibraryIndex};
 use crate::likes::{LikedAlbum, LikedSong, Likes};
 use crate::mpris::{MediaCommand, MediaControls, MediaSnapshot};
@@ -299,6 +300,7 @@ struct App {
     cfg: ServerConfig,
     config_dirty: bool,
     theme: Theme,
+    icons: Icons,
     browser: Browser,
     queue: Vec<Track>,
     current: Option<usize>,
@@ -564,6 +566,14 @@ impl App {
         likes: Likes,
     ) -> Self {
         let volume = cfg.playback.volume;
+        // The terminal font lives on the client, so a remote host's config
+        // cannot describe it. Env and auto-detection still apply.
+        let icon_preference = if transport.is_remote() {
+            "auto"
+        } else {
+            cfg.ui.icons.as_str()
+        };
+        let icons = Icons::detect(icon_preference);
         if let Some(output) = &output {
             output.set_volume(volume);
         }
@@ -580,6 +590,7 @@ impl App {
             cfg,
             config_dirty: false,
             theme,
+            icons,
             browser: Browser {
                 cwd: String::new(),
                 root: String::new(),
@@ -3451,10 +3462,10 @@ impl App {
         }
         if let Some(track) = self.current_track() {
             let (icon, color) = match self.output.as_ref() {
-                Some(output) if output.is_paused() => ("⏸ ", self.theme.warn),
-                Some(output) if output.is_active() => ("▶ ", self.theme.accent),
-                Some(_) => ("■ ", self.theme.dim),
-                None => ("✕ ", self.theme.error),
+                Some(output) if output.is_paused() => (self.icons.pause, self.theme.warn),
+                Some(output) if output.is_active() => (self.icons.play, self.theme.accent),
+                Some(_) => (self.icons.stop, self.theme.dim),
+                None => (self.icons.close, self.theme.error),
             };
             spans.push(Span::styled(
                 "│ ",
@@ -3635,7 +3646,7 @@ impl App {
                     } else {
                         self.likes.is_song_liked(&entry.path)
                     };
-                let heart = if liked { "\u{f004} " } else { "  " };
+                let heart = if liked { self.icons.heart_cell } else { "  " };
                 if entry.is_dir {
                     let name = if is_virtual(&entry.path)
                         || self.browser.cwd == LIKED_ALBUMS_URI
@@ -3646,7 +3657,7 @@ impl App {
                     };
                     ListItem::new(Line::from(vec![
                         Span::styled(heart, Style::default().fg(self.theme.error)),
-                        Span::styled("▸   ", Style::default().fg(self.theme.dim)),
+                        Span::styled(self.icons.folder_cell, Style::default().fg(self.theme.dim)),
                         Span::styled(name, Style::default().fg(self.theme.accent)),
                     ]))
                 } else {
@@ -3655,8 +3666,8 @@ impl App {
                         .get(&self.duration_key(&entry.path))
                         .map(|seconds| format_time(*seconds))
                         .unwrap_or_else(|| "--:--".into());
-                    let heart_glyph = "\u{f004}";
-                    // 2 leading spaces, a 4-column emoji, then name.
+                    let heart_glyph = self.icons.heart;
+                    // 2 leading spaces, a 4-column icon, then name.
                     let left_width = 6;
                     // 7 for the duration, three spaces, one for the heart.
                     let right_width = 11;
@@ -3670,7 +3681,7 @@ impl App {
                         .max(1);
                     ListItem::new(Line::from(vec![
                         Span::raw("  "),
-                        Span::styled("🎵  ", Style::default().fg(self.theme.dim)),
+                        Span::styled(self.icons.track_cell, Style::default().fg(self.theme.dim)),
                         Span::styled(name, Style::default().fg(self.theme.fg)),
                         Span::raw(" ".repeat(gap)),
                         Span::styled(
@@ -3769,7 +3780,7 @@ impl App {
                         .unwrap_or_else(|| "--:--".into());
                     ListItem::new(Line::from(vec![
                         Span::styled(
-                            if liked { "\u{f004} " } else { "  " },
+                            if liked { self.icons.heart_cell } else { "  " },
                             Style::default().fg(self.theme.error),
                         ),
                         Span::styled(
@@ -3777,7 +3788,7 @@ impl App {
                             Style::default().fg(self.theme.dim),
                         ),
                         Span::styled(
-                            if playing { "▶ " } else { "  " },
+                            if playing { self.icons.play } else { "  " },
                             Style::default().fg(self.theme.accent),
                         ),
                         Span::styled(
@@ -3840,10 +3851,10 @@ impl App {
                     .unwrap_or(false);
                 ListItem::new(Line::from(vec![
                     Span::styled(
-                        if liked { "\u{f004} " } else { "  " },
+                        if liked { self.icons.heart_cell } else { "  " },
                         Style::default().fg(self.theme.error),
                     ),
-                    Span::styled("▸   ", Style::default().fg(self.theme.dim)),
+                    Span::styled(self.icons.folder_cell, Style::default().fg(self.theme.dim)),
                     Span::styled(
                         display_title(&row.label),
                         Style::default().fg(self.theme.fg),
@@ -4087,7 +4098,7 @@ impl App {
                 .split(inner);
             frame.render_widget(
                 Paragraph::new(Line::from(vec![
-                    Span::styled("▸ ", Style::default().fg(self.theme.accent)),
+                    Span::styled(self.icons.search, Style::default().fg(self.theme.accent)),
                     Span::styled(query.clone(), Style::default().fg(self.theme.fg)),
                     Span::styled("▌", Style::default().fg(self.theme.accent)),
                 ]))
@@ -4101,9 +4112,9 @@ impl App {
                     .filter_map(|position| index.entries.get(*position))
                     .map(|entry| {
                         let (icon, color, label) = if entry.is_dir {
-                            ("▸   ", self.theme.accent, format!("{}/", entry.rel))
+                            (self.icons.folder_cell, self.theme.accent, format!("{}/", entry.rel))
                         } else {
-                            ("🎵  ", self.theme.fg, entry.rel.clone())
+                            (self.icons.track_cell, self.theme.fg, entry.rel.clone())
                         };
                         ListItem::new(Line::from(vec![
                             Span::styled(icon, Style::default().fg(self.theme.dim)),
@@ -4259,9 +4270,9 @@ impl App {
                     .iter()
                     .map(|entry| {
                         let (marker, label_style) = if entry.enabled {
-                            ("▸ ", Style::default().fg(self.theme.fg))
+                            (self.icons.caret, Style::default().fg(self.theme.fg))
                         } else {
-                            ("✕ ", Style::default().fg(self.theme.dim))
+                            (self.icons.close, Style::default().fg(self.theme.dim))
                         };
                         ListItem::new(Line::from(vec![
                             Span::styled(marker, Style::default().fg(self.theme.accent)),
@@ -4407,8 +4418,8 @@ impl App {
                 );
             }
             Popup::AddResource { name, path, field } => {
-                let name_marker = if field == AddField::Name { "▸ " } else { "  " };
-                let path_marker = if field == AddField::Path { "▸ " } else { "  " };
+                let name_marker = if field == AddField::Name { self.icons.caret } else { "  " };
+                let path_marker = if field == AddField::Path { self.icons.caret } else { "  " };
                 let cursor = |active: bool| {
                     if active { "▌" } else { "" }
                 };
@@ -4500,6 +4511,8 @@ impl App {
                 let lines = vec![
                     Line::from(Span::styled("keys", Style::default().fg(self.theme.accent).add_modifier(Modifier::BOLD))),
                     Line::from(""),
+                    Line::from(format!("icons            {}", self.icons.label())),
+                    Line::from(""),
                     Line::from("j / k, ↑ / ↓     move"),
                     Line::from("pgup / pgdn      move one page"),
                     Line::from("enter / l        open folder or play track"),
@@ -4527,7 +4540,6 @@ impl App {
                     Line::from("r                refresh listing / reindex filter"),
                     Line::from("v                toggle spectrum"),
                     Line::from("q                quit"),
-                    Line::from(""),
                     Line::from(Span::styled(
                         "playlists and config live in ~/.musshic on the connected host",
                         Style::default().fg(self.theme.dim),

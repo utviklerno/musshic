@@ -199,8 +199,9 @@ Home
 - A folder view lists child folders and loose tracks together; folders first.
 - Folder and album headers show a right-aligned count — `8 tracks` or
   `3 Folders` — whichever is the majority inside that list.
-- Track rows show the duration and favourite state at the far right: the
-  Nerd Font heart `U+F004`, faint when not liked and `#992222` when liked.
+- Track rows show the duration and favourite state at the far right: a heart
+  (`U+F004` with a Nerd Font, plain `♥` otherwise), faint when not liked and
+  `#992222` when liked.
 - `Enter` on a child folder drills in; `Enter` on a track plays it.
 - The playback order is the visible track list, in display order, starting at
   the selected track. Navigating elsewhere does not rewrite it.
@@ -232,7 +233,7 @@ workstations.
 - `Shift+R` on a folder/album → remove from Liked albums
 - `Insert` / `Shift+R` on a Home or liked-list row → no-op with a status message
 
-Liked entries show a Nerd Font heart (`U+F004`) marker. Liked songs play in liked order, newest first.
+Liked entries show a heart marker (`U+F004` with a Nerd Font, `♥` otherwise). Liked songs play in liked order, newest first.
 Liked albums open the album folder, with Back returning to the liked list.
 
 `Resources` is now in the `m` menu rather than on a direct key, because
@@ -451,10 +452,30 @@ path = "/mnt/slowstore3tb/Torrents/Music"
 [ui]
 theme = "omarchy"
 visualizer = "bars"
+icons = "auto"
 
 [playback]
 volume = 0.8
 ```
+
+## Icons
+
+Musshic uses Nerd Font glyphs for folders, tracks, playback state and the
+favourite heart when it can find a Nerd Font. Detection checks the configured
+font of Ghostty, kitty, Alacritty, WezTerm and foot, then falls back to
+whether any Nerd Font is installed. If none is found it uses plain symbols
+that work in any terminal.
+
+Set the choice explicitly when detection guesses wrong:
+
+```toml
+[ui]
+icons = "nerd"   # or "ascii", or "auto"
+```
+
+The `MUSSHIC_ICONS=nerd|ascii|auto` environment variable overrides the config,
+and `MUSSHIC_NERD_FONT=1|0` only overrides the detection step. The active mode
+is shown at the bottom of the in-app help (`F10`).
 
 ## Isolation and security
 
