@@ -1386,10 +1386,8 @@ impl App {
         // Enhanced keyboard protocols report Shift+L as lowercase 'l' plus
         // SHIFT, which would otherwise trigger the plain 'l' binding.
         let code = match key.code {
-            KeyCode::Char(c)
-                if key.modifiers.contains(KeyModifiers::SHIFT) && c.is_ascii_lowercase() =>
-            {
-                KeyCode::Char(c.to_ascii_uppercase())
+            KeyCode::Char(c) if key.modifiers.contains(KeyModifiers::SHIFT) => {
+                KeyCode::Char(shifted_char(c))
             }
             code => code,
         };
@@ -1521,8 +1519,8 @@ impl App {
                     input: String::new(),
                 })
             }
-            KeyCode::Char('?') => self.open_search(),
-            KeyCode::F(1) => self.popup = Some(Popup::Help),
+            KeyCode::Char('?') | KeyCode::F(1) => self.open_search(),
+            KeyCode::F(10) => self.popup = Some(Popup::Help),
             _ => {}
         }
     }
@@ -1557,7 +1555,11 @@ impl App {
                     self.popup = Some(Popup::Search { query });
                 }
                 KeyCode::Char(c) if !c.is_control() => {
-                    query.push(c);
+                    query.push(if key.modifiers.contains(KeyModifiers::SHIFT) {
+                        shifted_char(c)
+                    } else {
+                        c
+                    });
                     self.search_query = query.clone();
                     self.apply_search();
                     self.popup = Some(Popup::Search { query });
@@ -1839,6 +1841,11 @@ impl App {
                     self.popup = Some(Popup::AddResource { name, path, field });
                 }
                 KeyCode::Char(c) if !c.is_control() => {
+                    let c = if key.modifiers.contains(KeyModifiers::SHIFT) {
+                        shifted_char(c)
+                    } else {
+                        c
+                    };
                     match field {
                         AddField::Name => name.push(c),
                         AddField::Path => path.push(c),
@@ -1862,7 +1869,11 @@ impl App {
                     self.popup = Some(Popup::SaveAs { input });
                 }
                 KeyCode::Char(c) if !c.is_control() => {
-                    input.push(c);
+                    input.push(if key.modifiers.contains(KeyModifiers::SHIFT) {
+                        shifted_char(c)
+                    } else {
+                        c
+                    });
                     self.popup = Some(Popup::SaveAs { input });
                 }
                 _ => self.popup = Some(Popup::SaveAs { input }),
@@ -3822,9 +3833,9 @@ impl App {
             return;
         }
         let hints = if self.filter.is_some() {
-            " filter · backspace back · j/k/pgup/pgdn move · enter open/play · ? search · shift+←/→ ±10s · esc close".to_string()
+            " filter · backspace back · j/k/pgup/pgdn move · enter open/play · F1 search · shift+←/→ ±10s · esc close".to_string()
         } else {
-            " ←/→ history · shift+←/→ ±10s · j/k move · enter open/play · space pause · Shift+L like · ? search · m menu · q quit".to_string()
+            " ←/→ history · shift+←/→ ±10s · j/k move · enter open/play · Shift+L like · F1 search · F10 help · m menu · q quit".to_string()
         };
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
@@ -4220,8 +4231,9 @@ impl App {
                     Line::from("+ / -            volume"),
                     Line::from("Shift+L          like track / album"),
                     Line::from("Shift+R          unlike track / album"),
-                    Line::from("?                search the current list"),
-                    Line::from("F1               in-app help"),
+                    Line::from("F1               search the current list"),
+                    Line::from("F10              in-app help"),
+                    Line::from("?                search alias"),
                     Line::from("f / F            filter the library (artist/album/last added)"),
                     Line::from("R (in filter)    rescan library index (shows progress)"),
                     Line::from("P                playlists"),
@@ -4344,6 +4356,36 @@ fn spectrum_color(level: f32) -> ratatui::style::Color {
         (g1 as f32 + (g2 as f32 - g1 as f32) * fraction).round() as u8,
         (b1 as f32 + (b2 as f32 - b1 as f32) * fraction).round() as u8,
     )
+}
+
+/// Apply the US-layout Shift mapping when terminals report the base key plus
+/// SHIFT instead of the shifted character.
+fn shifted_char(c: char) -> char {
+    match c {
+        'a'..='z' => c.to_ascii_uppercase(),
+        '1' => '!',
+        '2' => '@',
+        '3' => '#',
+        '4' => '$',
+        '5' => '%',
+        '6' => '^',
+        '7' => '&',
+        '8' => '*',
+        '9' => '(',
+        '0' => ')',
+        '-' => '_',
+        '=' => '+',
+        '[' => '{',
+        ']' => '}',
+        '\\' => '|',
+        ';' => ':',
+        '\'' => '"',
+        ',' => '<',
+        '.' => '>',
+        '/' => '?',
+        '`' => '~',
+        other => other,
+    }
 }
 
 /// Case-insensitive, numeric-aware comparison (`track 2` before `track 10`).

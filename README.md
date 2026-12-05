@@ -236,13 +236,13 @@ Liked albums open the album folder, with Back returning to the liked list.
 
 ## Searching
 
-Press `?` to open a compact search field. The current list filters live as you
+Press `F1` (or `?`) to open a compact search field. The current list filters live as you
 type — albums, folders or tracks, depending on the view.
 
 - `Enter` leaves the search field and keeps the filtered result.
 - `Esc` clears the result and restores the full list.
-- `?` again reopens the search with the current query.
-- `F1` (or Help in the `m` menu) opens the key reference.
+- `F1` (or `?`) again reopens the search with the current query.
+- `F10` (or Help in the `m` menu) opens the key reference.
 
 ## Filter
 
@@ -500,8 +500,9 @@ the same directory.
 | `r` | refresh current listing / reindex filter (bypasses cache) |
 | `v` | toggle spectrum |
 | `g` / `G` | first / last entry |
-| `?` | search the current list |
-| `F1` | in-app help |
+| `F1` | search the current list |
+| `F10` | in-app help |
+| `?` | search alias |
 | `q` | quit |
 
 Holding Shift replaces the footer hints with “← Skip 10 seconds left” and
