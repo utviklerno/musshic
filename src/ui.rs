@@ -2440,6 +2440,7 @@ impl App {
             }
         };
 
+        let mut revalidate = false;
         if !self
             .search_index
             .as_ref()
@@ -2450,9 +2451,15 @@ impl App {
                 self.search_root = root.clone();
                 self.search_root_name = name.clone();
                 self.search_index = Some(index);
+                revalidate = true;
             } else {
-                self.start_search_index(root, name, false);
+                self.start_search_index(root.clone(), name.clone(), false);
             }
+        }
+        if revalidate {
+            // Show cached results immediately, then silently walk the tree so
+            // albums added since the last scan appear without a manual rescan.
+            self.revalidate_search_index(root, name);
         }
 
         self.fuzzy_query.clear();
@@ -2467,21 +2474,34 @@ impl App {
         if self.search_loading {
             return;
         }
-        self.search_root = root.clone();
-        self.search_root_name = name;
-        self.search_loading = true;
-        self.search_progress = 0;
         if force {
             self.search_index = None;
             self.fuzzy_results.clear();
         }
+        self.spawn_search_scan(root, name, !force);
+    }
+
+    /// Refresh a cached index in the background while keeping its results
+    /// visible, so new folders show up without an explicit Ctrl+R.
+    fn revalidate_search_index(&mut self, root: String, name: String) {
+        if self.search_loading {
+            return;
+        }
+        self.spawn_search_scan(root, name, false);
+    }
+
+    fn spawn_search_scan(&mut self, root: String, name: String, use_cache: bool) {
+        self.search_root = root.clone();
+        self.search_root_name = name;
+        self.search_loading = true;
+        self.search_progress = 0;
 
         let tx = self.search_tx.clone();
         let progress_tx = self.search_progress_tx.clone();
         let transport = self.transport.clone();
         let label = self.transport.label.clone();
         thread::spawn(move || {
-            if !force {
+            if use_cache {
                 if let Some(index) = search::load_cache(&label, &root) {
                     let _ = tx.send((root, Ok(index)));
                     return;

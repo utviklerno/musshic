@@ -259,8 +259,9 @@ tracks.
 
 The first search builds a tree index in the background and caches it in
 `$XDG_CACHE_HOME/musshic/tree-<host>-<hash>.tsv`. Later launches on the same
-workstation load the cache immediately; **Refresh inventory** or `Ctrl+R`
-rebuilds it after files change.
+workstation show cached results immediately and then revalidate the tree in the
+background, so newly added folders appear without a manual rescan. `Ctrl+R`
+forces an immediate rebuild.
 
 Results are limited to the current library/resource, or the default resource
 when searching from Home. The overlay shows a spinner and entry count while
