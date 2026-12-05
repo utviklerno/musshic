@@ -3707,7 +3707,7 @@ impl App {
     fn draw_header(&self, frame: &mut Frame, area: Rect) {
         let spans = vec![
             Span::styled(
-                " Musshic",
+                " Musshic ",
                 Style::default()
                     .bg(self.theme.accent)
                     .fg(self.theme.bg)
