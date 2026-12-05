@@ -1538,7 +1538,7 @@ impl App {
         entries.sort_by(|a, b| {
             b.is_dir
                 .cmp(&a.is_dir)
-                .then_with(|| natural_cmp(&a.name, &b.name))
+                .then_with(|| folder_cmp(&a.name, &b.name))
         });
         if path != self.browser.root {
             entries.insert(
@@ -5046,6 +5046,23 @@ fn shifted_char(c: char) -> char {
 }
 
 /// Case-insensitive, numeric-aware comparison (`track 2` before `track 10`).
+/// Music libraries usually ignore a leading article when sorting folders, so
+/// "The Beatles" files under B rather than T.
+fn folder_sort_key(value: &str) -> String {
+    let lower = value.trim_start().to_lowercase();
+    for article in ["the ", "an ", "a "] {
+        if let Some(rest) = lower.strip_prefix(article) {
+            return rest.to_string();
+        }
+    }
+    lower
+}
+
+fn folder_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+    natural_cmp(&folder_sort_key(a), &folder_sort_key(b))
+        .then_with(|| natural_cmp(a, b))
+}
+
 fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
     let a = a.to_lowercase();
     let b = b.to_lowercase();
@@ -5300,7 +5317,7 @@ fn centered_rect(percent_x: u16, percent_y: u16, area: Rect) -> Rect {
 
 #[cfg(test)]
 mod tests {
-    use super::{clean_title, name_spans, natural_cmp, PAREN_GREY};
+    use super::{clean_title, folder_cmp, name_spans, natural_cmp, PAREN_GREY};
     use ratatui::style::Style;
 
     #[test]
@@ -5336,6 +5353,15 @@ mod tests {
         let spans = name_spans("unclosed ( bracket".to_string(), Style::default());
         assert_eq!(spans.len(), 1);
         assert_eq!(spans[0].content, "unclosed ( bracket");
+    }
+
+    #[test]
+    fn folder_sort_ignores_leading_articles() {
+        assert_eq!(folder_cmp("a-ha", "The Very Best Of"), std::cmp::Ordering::Less);
+        assert_eq!(folder_cmp("The Beatles", "Cream"), std::cmp::Ordering::Less);
+        assert_eq!(folder_cmp("An Album", "Another"), std::cmp::Ordering::Less);
+        assert_eq!(folder_cmp("Album 2", "Album 10"), std::cmp::Ordering::Less);
+        assert_eq!(folder_cmp("The Album", "The Album"), std::cmp::Ordering::Equal);
     }
 
     #[test]
