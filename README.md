@@ -23,7 +23,7 @@ same setup. The audio library itself is never written to.
 - **Home** — libraries, Liked songs and Liked albums in one place.
 - **Local or remote playback** — stream PCM to this workstation, or let a
   helper play through the server’s sound card. `--remote` or the `m` menu.
-- **Likes** — `Shift+L` / `Shift+R` on tracks and albums, stored on the server.
+- **Likes** — `Insert` to like, `Shift+R` to unlike tracks and albums, stored on the server.
 - **Named, sandboxed resources** — the player starts with an empty library.
   Only folders added as resources can be browsed; `..` stops at the resource
   root and symlinks that escape it are refused.
@@ -226,11 +226,11 @@ The cache lives for the session.
 Likes are stored server-side in `~/.musshic/liked.toml` and shared between
 workstations.
 
-- `Shift+L` on a track → add to Liked songs
+- `Insert` on a track → add to Liked songs
 - `Shift+R` on a track → remove from Liked songs
-- `Shift+L` on a folder/album → add to Liked albums
+- `Insert` on a folder/album → add to Liked albums
 - `Shift+R` on a folder/album → remove from Liked albums
-- `Shift+L/R` on a Home or liked-list row → no-op with a status message
+- `Insert` / `Shift+R` on a Home or liked-list row → no-op with a status message
 
 Liked entries show a Nerd Font heart (`U+F004`) marker. Liked songs play in liked order, newest first.
 Liked albums open the album folder, with Back returning to the liked list.
@@ -251,6 +251,7 @@ tracks.
 - Opening a folder navigates to it.
 - Opening a track navigates to its album folder and plays the track.
 - `Esc` closes the search.
+- `Insert` likes the selected track or album without leaving the search.
 - `Ctrl+R` inside the search rebuilds the index with a live progress count.
 
 The first search builds a tree index in the background and caches it in
@@ -279,7 +280,7 @@ The filter is a drill-down single list:
 - `Enter` on an artist shows its albums; `Enter` on an album shows its tracks
 - `Enter` on a track plays the displayed track list
 - `Backspace` / `←` goes back one level; `Esc` leaves the filter
-- `Shift+L/R` works on album rows and track rows
+- `Insert` and `Shift+R` work on album rows and track rows
 - `R` in the ordering modal rescans the library index, showing a live file
   count while it works
 - `r` refreshes the current view or reindexes the filter
@@ -509,7 +510,7 @@ the same directory.
 | `[` / `]` | seek -5 / +5 seconds |
 | `n` / `p` | next / previous track |
 | `+` / `-` | volume |
-| `Shift+L` | like track or album |
+| `Insert` | like track or album |
 | `Shift+R` | unlike track or album |
 | `f` / `F` | filter (artist / album / last added) |
 | `P` | playlists |

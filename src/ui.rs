@@ -1426,8 +1426,8 @@ impl App {
             return;
         }
 
-        // Enhanced keyboard protocols report Shift+L as lowercase 'l' plus
-        // SHIFT, which would otherwise trigger the plain 'l' binding.
+        // Enhanced keyboard protocols report Shift+letter as lowercase plus
+        // SHIFT, which would otherwise trigger the plain binding.
         let code = match key.code {
             KeyCode::Char(c) if key.modifiers.contains(KeyModifiers::SHIFT) => {
                 KeyCode::Char(shifted_char(c))
@@ -1525,7 +1525,7 @@ impl App {
             KeyCode::Char('p') | KeyCode::Char(',') => self.previous_track(),
             KeyCode::Char('+') | KeyCode::Char('=') => self.change_volume(0.05),
             KeyCode::Char('-') | KeyCode::Char('_') => self.change_volume(-0.05),
-            KeyCode::Char('L') => self.like_selected(),
+            KeyCode::Insert => self.like_selected(),
             KeyCode::Char('R') => self.unlike_selected(),
             KeyCode::Char('f') | KeyCode::Char('F') => self.open_filter_modal(),
             KeyCode::Char('r') => {
@@ -1587,6 +1587,10 @@ impl App {
             Popup::Fuzzy { mut query } => match key.code {
                 KeyCode::Esc => {
                     self.popup = None;
+                }
+                KeyCode::Insert => {
+                    self.like_fuzzy_result();
+                    self.popup = Some(Popup::Fuzzy { query });
                 }
                 KeyCode::Enter => self.activate_fuzzy(),
                 KeyCode::Up => {
@@ -2288,6 +2292,57 @@ impl App {
             Some(index) => search::search(index, &self.fuzzy_query, 250),
             None => Vec::new(),
         };
+    }
+
+    fn like_fuzzy_result(&mut self) {
+        let (entry, root) = match (&self.search_index, self.fuzzy_results.get(self.fuzzy_selected))
+        {
+            (Some(index), Some(position)) => match index.entries.get(*position) {
+                Some(entry) => (entry.clone(), index.root.clone()),
+                None => return,
+            },
+            _ => return,
+        };
+        if entry.is_dir {
+            let artist = std::path::Path::new(&entry.path)
+                .parent()
+                .map(|parent| {
+                    if parent.to_string_lossy() == root {
+                        String::new()
+                    } else {
+                        parent
+                            .file_name()
+                            .map(|name| display_title(&name.to_string_lossy()))
+                            .unwrap_or_default()
+                    }
+                })
+                .unwrap_or_default();
+            let name = display_title(&entry.name);
+            if self.likes.add_album(crate::likes::LikedAlbum {
+                path: entry.path,
+                name: name.clone(),
+                artist,
+            }) {
+                self.persist_likes();
+                self.set_status(format!("liked album {name}"));
+            } else {
+                self.set_status(format!("already liked: {name}"));
+            }
+        } else {
+            let (artist, album) = library::derive_artist_album(&root, &entry.path);
+            let title = playlist::title_for(&entry.path);
+            if self.likes.add_song(crate::likes::LikedSong {
+                path: entry.path,
+                title: title.clone(),
+                artist,
+                album,
+            }) {
+                self.persist_likes();
+                self.set_status(format!("liked {title}"));
+            } else {
+                self.set_status(format!("already liked: {title}"));
+            }
+        }
     }
 
     fn activate_fuzzy(&mut self) {
@@ -3525,9 +3580,9 @@ impl App {
             let message = if self.browser.cwd == HOME_URI {
                 "no libraries yet — add a resource from the menu"
             } else if self.browser.cwd == LIKED_SONGS_URI {
-                "no liked songs — press Shift+L on a track"
+                "no liked songs — press Insert on a track"
             } else if self.browser.cwd == LIKED_ALBUMS_URI {
-                "no liked albums — press Shift+L on an album"
+                "no liked albums — press Insert on an album"
             } else if self.browser.cwd == PLAYLIST_URI {
                 "this playlist is empty"
             } else if !self.browser.has_root() {
@@ -3947,7 +4002,7 @@ impl App {
         let hints = if self.filter.is_some() {
             " filter · backspace back · j/k/pgup/pgdn move · enter open/play · F1 search · shift+←/→ ±10s · esc close".to_string()
         } else {
-            " ←/→ history · shift+←/→ ±10s · j/k move · enter open/play · Shift+L like · F1 search · F2 liked songs · F3 liked albums · F10 help · m menu · q quit".to_string()
+            " ←/→ history · shift+←/→ ±10s · j/k move · enter open/play · Ins like · F1 search · F2 liked · F3 albums · F10 help · q quit".to_string()
         };
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
@@ -4064,7 +4119,7 @@ impl App {
             let footer = if self.search_loading {
                 format!(" scanning… {} entries · Ctrl+R rescan", self.search_progress)
             } else {
-                " enter open · ↑/↓ move · esc close · Ctrl+R rescan".to_string()
+                " enter open · Ins like · ↑/↓ move · esc close · Ctrl+R rescan".to_string()
             };
             frame.render_widget(
                 Paragraph::new(Span::styled(footer, Style::default().fg(self.theme.dim))),
@@ -4422,7 +4477,7 @@ impl App {
                     Line::from("hold Shift      show skip hints in the footer"),
                     Line::from("n / p            next / previous track"),
                     Line::from("+ / -            volume"),
-                    Line::from("Shift+L          like track / album"),
+                    Line::from("Insert           like track / album"),
                     Line::from("Shift+R          unlike track / album"),
                     Line::from("F1               fuzzy search the library"),
                     Line::from("F2               liked songs"),
