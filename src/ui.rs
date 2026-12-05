@@ -1560,6 +1560,7 @@ impl App {
                 })
             }
             KeyCode::Char('?') | KeyCode::F(1) => self.open_fuzzy_search(),
+            KeyCode::F(2) => self.open_liked_songs(),
             KeyCode::F(10) => self.popup = Some(Popup::Help),
             _ => {}
         }
@@ -2190,6 +2191,13 @@ impl App {
             self.transport.expand(&resource.path),
             resource.name.clone(),
         ))
+    }
+
+    fn open_liked_songs(&mut self) {
+        if self.browser.cwd == LIKED_SONGS_URI {
+            return;
+        }
+        self.navigate_virtual(LIKED_SONGS_URI, "Liked songs");
     }
 
     fn open_fuzzy_search(&mut self) {
@@ -3553,7 +3561,7 @@ impl App {
                     };
                     ListItem::new(Line::from(vec![
                         Span::styled(heart, Style::default().fg(self.theme.error)),
-                        Span::styled("▸ ", Style::default().fg(self.theme.dim)),
+                        Span::styled("▸  ", Style::default().fg(self.theme.dim)),
                         Span::styled(name, Style::default().fg(self.theme.accent)),
                     ]))
                 } else {
@@ -3562,31 +3570,31 @@ impl App {
                         .get(&self.duration_key(&entry.path))
                         .map(|seconds| format_time(*seconds))
                         .unwrap_or_else(|| "--:--".into());
-                    let heart_glyph = if liked { "♥" } else { "♡" };
-                    // 7 for the duration, one space, one for the heart.
-                    let right_width = 9;
+                    let heart_glyph = "♥";
+                    // 7 for the duration, three spaces, one for the heart.
+                    let right_width = 11;
                     let name = fit_name(
                         &display_title(&entry.name),
-                        row_width.saturating_sub(4 + right_width + 1),
+                        row_width.saturating_sub(5 + right_width + 1),
                     );
-                    let used = 4 + name.chars().count();
+                    let used = 5 + name.chars().count();
                     let gap = row_width
                         .saturating_sub(used + right_width)
                         .max(1);
                     ListItem::new(Line::from(vec![
                         Span::raw("  "),
-                        Span::styled("♪ ", Style::default().fg(self.theme.dim)),
+                        Span::styled("♪  ", Style::default().fg(self.theme.dim)),
                         Span::styled(name, Style::default().fg(self.theme.fg)),
                         Span::raw(" ".repeat(gap)),
                         Span::styled(
                             format!("{duration:>7}"),
                             Style::default().fg(self.theme.dim),
                         ),
-                        Span::raw(" "),
+                        Span::raw("   "),
                         Span::styled(
                             heart_glyph,
                             Style::default().fg(if liked {
-                                self.theme.error
+                                ratatui::style::Color::Rgb(0x99, 0x22, 0x22)
                             } else {
                                 self.theme.dim
                             }),
@@ -3750,7 +3758,7 @@ impl App {
                         if liked { "♥ " } else { "  " },
                         Style::default().fg(self.theme.error),
                     ),
-                    Span::styled("▸ ", Style::default().fg(self.theme.dim)),
+                    Span::styled("▸  ", Style::default().fg(self.theme.dim)),
                     Span::styled(
                         display_title(&row.label),
                         Style::default().fg(self.theme.fg),
@@ -3934,7 +3942,7 @@ impl App {
         let hints = if self.filter.is_some() {
             " filter · backspace back · j/k/pgup/pgdn move · enter open/play · F1 search · shift+←/→ ±10s · esc close".to_string()
         } else {
-            " ←/→ history · shift+←/→ ±10s · j/k move · enter open/play · Shift+L like · F1 search · F10 help · m menu · q quit".to_string()
+            " ←/→ history · shift+←/→ ±10s · j/k move · enter open/play · Shift+L like · F1 search · F2 liked · F10 help · m menu · q quit".to_string()
         };
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
@@ -3998,9 +4006,9 @@ impl App {
                     .filter_map(|position| index.entries.get(*position))
                     .map(|entry| {
                         let (icon, color, label) = if entry.is_dir {
-                            ("▸ ", self.theme.accent, format!("{}/", entry.rel))
+                            ("▸  ", self.theme.accent, format!("{}/", entry.rel))
                         } else {
-                            ("♪ ", self.theme.fg, entry.rel.clone())
+                            ("♪  ", self.theme.fg, entry.rel.clone())
                         };
                         ListItem::new(Line::from(vec![
                             Span::styled(icon, Style::default().fg(self.theme.dim)),
@@ -4412,6 +4420,7 @@ impl App {
                     Line::from("Shift+L          like track / album"),
                     Line::from("Shift+R          unlike track / album"),
                     Line::from("F1               fuzzy search the library"),
+                    Line::from("F2               liked songs"),
                     Line::from("F10              in-app help"),
                     Line::from("?                search alias"),
                     Line::from("f / F            filter the library (artist/album/last added)"),
