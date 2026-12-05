@@ -3836,10 +3836,40 @@ impl App {
                     } else {
                         format!("{}/", display_title(&entry.name))
                     };
-                    ListItem::new(Line::from(vec![
-                        Span::styled(self.icons.folder_cell, Style::default().fg(self.theme.dim)),
-                        Span::styled(name, Style::default().fg(self.theme.accent)),
-                    ]))
+                    if is_virtual(&entry.path) || entry.name == ".." {
+                        ListItem::new(Line::from(vec![
+                            Span::styled(
+                                self.icons.folder_cell,
+                                Style::default().fg(self.theme.dim),
+                            ),
+                            Span::styled(name, Style::default().fg(self.theme.accent)),
+                        ]))
+                    } else {
+                        let left_width = self.icons.cell_width;
+                        let name = fit_name(
+                            &name,
+                            row_width.saturating_sub(left_width + 2),
+                        );
+                        let used = left_width + name.chars().count();
+                        let gap = row_width.saturating_sub(used + 1).max(1);
+                        let heart = if liked {
+                            self.icons.heart
+                        } else {
+                            self.icons.heart_off
+                        };
+                        ListItem::new(Line::from(vec![
+                            Span::styled(
+                                self.icons.folder_cell,
+                                Style::default().fg(self.theme.dim),
+                            ),
+                            Span::styled(name, Style::default().fg(self.theme.accent)),
+                            Span::raw(" ".repeat(gap)),
+                            Span::styled(
+                                heart,
+                                Style::default().fg(self.heart_color(liked)),
+                            ),
+                        ]))
+                    }
                 } else {
                     let duration = self
                         .durations
@@ -4013,16 +4043,39 @@ impl App {
             return;
         }
 
+        let row_width = area.width.saturating_sub(2) as usize;
         let items: Vec<ListItem> = filter
             .rows
             .iter()
             .map(|row| {
+                let label = display_title(&row.label);
+                let Some(path) = &row.path else {
+                    return ListItem::new(Line::from(vec![
+                        Span::styled(
+                            self.icons.folder_cell,
+                            Style::default().fg(self.theme.dim),
+                        ),
+                        Span::styled(label, Style::default().fg(self.theme.fg)),
+                    ]));
+                };
+                let liked = self.likes.is_album_liked(path);
+                let left_width = self.icons.cell_width;
+                let label = fit_name(&label, row_width.saturating_sub(left_width + 2));
+                let used = left_width + label.chars().count();
+                let gap = row_width.saturating_sub(used + 1).max(1);
+                let heart = if liked {
+                    self.icons.heart
+                } else {
+                    self.icons.heart_off
+                };
                 ListItem::new(Line::from(vec![
-                    Span::styled(self.icons.folder_cell, Style::default().fg(self.theme.dim)),
                     Span::styled(
-                        display_title(&row.label),
-                        Style::default().fg(self.theme.fg),
+                        self.icons.folder_cell,
+                        Style::default().fg(self.theme.dim),
                     ),
+                    Span::styled(label, Style::default().fg(self.theme.fg)),
+                    Span::raw(" ".repeat(gap)),
+                    Span::styled(heart, Style::default().fg(self.heart_color(liked))),
                 ]))
             })
             .collect();
