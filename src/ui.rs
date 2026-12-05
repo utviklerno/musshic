@@ -3651,6 +3651,18 @@ impl App {
         }
     }
 
+    fn track_color(&self, path: &str) -> ratatui::style::Color {
+        if self
+            .current_track()
+            .map(|track| track.path == path)
+            .unwrap_or(false)
+        {
+            TRACK_PLAYING
+        } else {
+            TRACK_TEXT
+        }
+    }
+
     fn draw_help(&self, frame: &mut Frame, area: Rect) {
         if self.shift_held {
             render_hints_with_quit(
@@ -3729,7 +3741,7 @@ impl App {
             spans.extend(name_spans(
                 self.title(&track.title),
                 Style::default()
-                    .fg(self.theme.fg)
+                    .fg(TRACK_PLAYING)
                     .add_modifier(Modifier::BOLD),
             ));
         } else {
@@ -3984,7 +3996,10 @@ impl App {
                             Style::default().fg(self.theme.dim),
                         ),
                     ];
-                    spans.extend(name_spans(name, Style::default().fg(self.theme.fg)));
+                    spans.extend(name_spans(
+                        name,
+                        Style::default().fg(self.track_color(&entry.path)),
+                    ));
                     spans.push(Span::raw(" ".repeat(gap)));
                     spans.push(Span::styled(
                         format!("{duration:>7}"),
@@ -4090,9 +4105,9 @@ impl App {
                     spans.extend(name_spans(
                         self.title(&track.title),
                         Style::default().fg(if playing {
-                            self.theme.accent
+                            TRACK_PLAYING
                         } else {
-                            self.theme.fg
+                            TRACK_TEXT
                         }),
                     ));
                     spans.push(Span::styled(
@@ -4917,6 +4932,8 @@ fn level_artist(level: &FilterLevel) -> String {
 }
 
 const HEADER_BG: ratatui::style::Color = ratatui::style::Color::Rgb(0x33, 0x33, 0x33);
+const TRACK_TEXT: ratatui::style::Color = ratatui::style::Color::Rgb(0xdd, 0xdd, 0xdd);
+const TRACK_PLAYING: ratatui::style::Color = ratatui::style::Color::White;
 const HEART_LIKED: ratatui::style::Color = ratatui::style::Color::Rgb(0x99, 0x22, 0x22);
 const HINT_KEY_BG: ratatui::style::Color = ratatui::style::Color::Rgb(0x33, 0x33, 0x33);
 const HINT_DESC_BG: ratatui::style::Color = ratatui::style::Color::Rgb(0x11, 0x11, 0x11);
