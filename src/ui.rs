@@ -56,6 +56,13 @@ fn is_virtual(cwd: &str) -> bool {
     cwd.starts_with("musshic://")
 }
 
+fn is_artwork_dir(name: &str) -> bool {
+    matches!(
+        name.trim().to_ascii_lowercase().as_str(),
+        "covers" | "cover" | "scans" | "scan" | "artwork" | "art" | "images" | "pictures"
+    )
+}
+
 struct Browser {
     cwd: String,
     root: String,
@@ -1554,17 +1561,18 @@ impl App {
         }
         self.browser.cwd = path;
         self.browser.entries = entries;
-        let default = if self
+        let default = self
             .browser
             .entries
-            .first()
-            .map(|entry| entry.name == "..")
-            .unwrap_or(false)
-        {
-            1.min(self.browser.entries.len().saturating_sub(1))
-        } else {
-            0
-        };
+            .iter()
+            .position(|entry| entry.name != ".." && !is_artwork_dir(&entry.name))
+            .or_else(|| {
+                self.browser
+                    .entries
+                    .iter()
+                    .position(|entry| entry.name != "..")
+            })
+            .unwrap_or(0);
         self.browser.selected = self
             .pending_select
             .take()
@@ -3453,6 +3461,9 @@ impl App {
             return None;
         }
         let entry = self.browser.entries.get(self.browser.selected)?;
+        if entry.name == ".." || is_artwork_dir(&entry.name) {
+            return None;
+        }
         let song = if self.browser.cwd == LIKED_SONGS_URI
             || self.browser.cwd == PLAYLIST_URI
             || !entry.is_dir

@@ -63,17 +63,17 @@ impl Icons {
         } else {
             Self {
                 nerd,
-                heart: "\u{2665}",
-                heart_off: "\u{2661}",
-                folder_cell: "\u{25b8}   ",
-                track_cell: "\u{1f3b5}  ",
+                heart: "*",
+                heart_off: "*",
+                folder_cell: ">   ",
+                track_cell: "-   ",
                 cell_width: 4,
-                play: "\u{25b6} ",
-                pause: "\u{23f8} ",
-                stop: "\u{25a0} ",
-                close: "\u{2715} ",
-                search: "\u{25b8} ",
-                caret: "\u{25b8} ",
+                play: "> ",
+                pause: "| ",
+                stop: "# ",
+                close: "x ",
+                search: "> ",
+                caret: "> ",
             }
         }
     }
@@ -188,13 +188,59 @@ fn is_nerd_font_name(name: &str) -> bool {
 }
 
 fn installed_nerd_font() -> bool {
-    let Ok(output) = Command::new("fc-list").arg(":family").output() else {
+    if fc_list_has_nerd_font() {
+        return true;
+    }
+    scan_font_dirs()
+}
+
+fn fc_list_has_nerd_font() -> bool {
+    for command in ["fc-list", "/usr/bin/fc-list", "/bin/fc-list"] {
+        let Ok(output) = Command::new(command).arg(":family").output() else {
+            continue;
+        };
+        if output.status.success()
+            && String::from_utf8_lossy(&output.stdout)
+                .lines()
+                .any(is_nerd_font_name)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn scan_font_dirs() -> bool {
+    let mut roots = vec![
+        PathBuf::from("/usr/share/fonts"),
+        PathBuf::from("/usr/local/share/fonts"),
+    ];
+    if let Some(home) = env::var_os("HOME") {
+        let home = PathBuf::from(home);
+        roots.push(home.join(".fonts"));
+        roots.push(home.join(".local/share/fonts"));
+    }
+    roots.iter().any(|root| scan_font_dir(root, 0))
+}
+
+fn scan_font_dir(dir: &PathBuf, depth: usize) -> bool {
+    if depth > 4 {
+        return false;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
         return false;
     };
-    output.status.success()
-        && String::from_utf8_lossy(&output.stdout)
-            .lines()
-            .any(is_nerd_font_name)
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+        if name.contains("nerd") {
+            return true;
+        }
+        if path.is_dir() && scan_font_dir(&path, depth + 1) {
+            return true;
+        }
+    }
+    false
 }
 
 #[cfg(test)]
