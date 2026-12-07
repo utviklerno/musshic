@@ -379,6 +379,11 @@ where
     let mut played = 0u64;
 
     if let Ok(mut ring) = shared.ring.lock() {
+        let mut monitor = if paused || !active {
+            None
+        } else {
+            shared.monitor.lock().ok()
+        };
         for frame in data.chunks_mut(channels) {
             let (left, right) = if paused || !active {
                 (0.0, 0.0)
@@ -386,6 +391,12 @@ where
                 match ring.pop_frame() {
                     Some(sample) => {
                         played += 1;
+                        if let Some(monitor) = monitor.as_mut() {
+                            if monitor.len() >= MONITOR_CAP {
+                                monitor.pop_front();
+                            }
+                            monitor.push_back((sample.0 + sample.1) * 0.5);
+                        }
                         sample
                     }
                     None => (0.0, 0.0),
@@ -533,12 +544,10 @@ fn read_pcm(mut stdout: ChildStdout, shared: Arc<Shared>, generation: u64) {
                 shared.got_data.store(true, Ordering::SeqCst);
 
                 let mut frames = Vec::with_capacity(usable / 4);
-                let mut mono = Vec::with_capacity(usable / 4);
                 for sample in buffer[..usable].chunks_exact(4) {
                     let left = i16::from_le_bytes([sample[0], sample[1]]) as f32 / 32768.0;
                     let right = i16::from_le_bytes([sample[2], sample[3]]) as f32 / 32768.0;
                     frames.push((left, right));
-                    mono.push((left + right) * 0.5);
                 }
 
                 let mut offset = 0;
@@ -556,14 +565,6 @@ fn read_pcm(mut stdout: ChildStdout, shared: Arc<Shared>, generation: u64) {
                     }
                 }
 
-                if let Ok(mut monitor) = shared.monitor.lock() {
-                    for value in mono {
-                        if monitor.len() >= MONITOR_CAP {
-                            monitor.pop_front();
-                        }
-                        monitor.push_back(value);
-                    }
-                }
             }
             Err(_) => break,
         }
@@ -571,5 +572,49 @@ fn read_pcm(mut stdout: ChildStdout, shared: Arc<Shared>, generation: u64) {
 
     if shared.generation.load(Ordering::SeqCst) == generation {
         shared.eof.store(true, Ordering::SeqCst);
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn monitor_is_fed_by_the_audio_callback() {
+        let shared = Shared::new(1.0);
+        shared.active.store(true, Ordering::SeqCst);
+        shared
+            .ring
+            .lock()
+            .unwrap()
+            .push_slice(&[(1.0, 1.0), (0.5, 0.5)]);
+
+        let mut data = [0.0f32; 4];
+        fill(&mut data, 2, &shared);
+
+        let monitor = shared.monitor.lock().unwrap();
+        assert_eq!(monitor.len(), 2);
+        assert!((monitor[0] - 1.0).abs() < f32::EPSILON);
+        assert!((monitor[1] - 0.5).abs() < f32::EPSILON);
+        assert!((data[0] - 1.0).abs() < f32::EPSILON);
+        assert!((data[3] - 0.5).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn paused_audio_does_not_advance_the_monitor() {
+        let shared = Shared::new(1.0);
+        shared.active.store(true, Ordering::SeqCst);
+        shared.set_paused(true);
+        shared
+            .ring
+            .lock()
+            .unwrap()
+            .push_slice(&[(1.0, 1.0), (0.5, 0.5)]);
+
+        let mut data = [0.0f32; 4];
+        fill(&mut data, 2, &shared);
+
+        assert!(shared.monitor.lock().unwrap().is_empty());
     }
 }
