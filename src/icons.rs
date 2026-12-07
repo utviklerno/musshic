@@ -49,9 +49,9 @@ impl Icons {
             Self {
                 nerd,
                 heart: "\u{f004}",
-                heart_off: "\u{eb05}",
+                heart_off: "\u{f08a}",
                 folder_cell: "\u{ea83}  ",
-                track_cell: "\u{ec1b}  ",
+                track_cell: "\u{f001}  ",
                 cell_width: 3,
                 play: "\u{f04b} ",
                 pause: "\u{f04c} ",
@@ -286,8 +286,8 @@ mod tests {
     fn nerd_icons_use_the_private_use_area() {
         let icons = Icons::new(true);
         assert_eq!(icons.heart, "\u{f004}");
-        assert_eq!(icons.heart_off, "\u{eb05}");
+        assert_eq!(icons.heart_off, "\u{f08a}");
         assert_eq!(icons.folder_cell.chars().next(), Some('\u{ea83}'));
-        assert_eq!(icons.track_cell.chars().next(), Some('\u{ec1b}'));
+        assert_eq!(icons.track_cell.chars().next(), Some('\u{f001}'));
     }
 }
