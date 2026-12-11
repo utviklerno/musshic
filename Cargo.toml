@@ -19,6 +19,23 @@ serde_json = "1"
 tokio = { version = "1", features = ["rt", "time"] }
 toml = "0.8"
 
+[package.metadata.deb]
+maintainer = "Tom-Erik Paulsen <tepaulsen@protonmail.com>"
+copyright = "2026, Tom-Erik Paulsen"
+license-file = ["LICENSE", "0"]
+section = "sound"
+priority = "optional"
+depends = "$auto, ffmpeg"
+extended-description = """\
+An SSH-native music player for the terminal. Browse a library on a remote \
+host and stream it to your local speakers, or play it on the server's \
+speakers. Likes, playlists, resources and preferences live on the server.
+"""
+assets = [
+    ["target/release/musshic", "usr/bin/", "755"],
+    ["target/release/musshic-remote", "usr/bin/", "755"],
+]
+
 [profile.release]
 opt-level = 3
 lto = true
