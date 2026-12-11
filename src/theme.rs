@@ -28,7 +28,24 @@ pub struct Theme {
 
 impl Default for Theme {
     fn default() -> Self {
-        builtin_dark("musshic")
+        builtin_greyscale("greyscale")
+    }
+}
+
+fn builtin_greyscale(name: &str) -> Theme {
+    Theme {
+        name: name.to_string(),
+        light: false,
+        bg: rgb("#0e0e0e"),
+        fg: rgb("#e6e6e6"),
+        dim: rgb("#8c8c8c"),
+        accent: rgb("#ffffff"),
+        selection: rgb("#2a2a2a"),
+        panel: rgb("#181818"),
+        border: rgb("#3d3d3d"),
+        error: rgb("#ffffff"),
+        warn: rgb("#d4d4d4"),
+        good: rgb("#a3a3a3"),
     }
 }
 
@@ -124,12 +141,14 @@ impl Theme {
             if let Some(theme) = load_omarchy() {
                 return theme;
             }
-            return builtin_dark("musshic");
+            // macOS and other non-Omarchy systems have no Omarchy theme.
+            // Stay neutral instead of imposing a coloured palette.
+            return builtin_greyscale("greyscale");
         }
         if let Some(theme) = load_named(name) {
             return theme;
         }
-        builtin_dark("musshic")
+        builtin_greyscale("greyscale")
     }
 }
 
@@ -236,6 +255,36 @@ pub fn blend(a: Color, b: Color, t: f32) -> Color {
             (b1 as f32 + (b2 as f32 - b1 as f32) * t).round() as u8,
         ),
         _ => a,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn greyscale_fallback_has_no_colour() {
+        let theme = builtin_greyscale("greyscale");
+        for color in [
+            theme.bg,
+            theme.fg,
+            theme.dim,
+            theme.accent,
+            theme.selection,
+            theme.panel,
+            theme.border,
+            theme.error,
+            theme.warn,
+            theme.good,
+        ] {
+            match color {
+                Color::Rgb(r, g, b) => {
+                    assert_eq!(r, g, "colour channel mismatch: {r} {g} {b}");
+                    assert_eq!(g, b, "colour channel mismatch: {r} {g} {b}");
+                }
+                other => panic!("greyscale theme used non-RGB colour: {other:?}"),
+            }
+        }
     }
 }
 

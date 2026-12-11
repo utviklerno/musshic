@@ -572,6 +572,11 @@ Resolution order: `~/.config/musshic/themes/<name>.toml`,
 `~/.config/omarchy/themes/<name>/colors.toml`, then
 `/usr/share/omarchy/themes/<name>/colors.toml`.
 
+When Omarchy is not present (macOS, a plain Linux desktop) or the named theme
+cannot be found, the fallback is the built-in **greyscale** palette, not a
+coloured one. `theme = "dark"` and `theme = "light"` are still the built-in
+coloured palettes.
+
 ## Playlists
 
 Playlists are plain M3U files in `~/.musshic/playlists/` on the server.
