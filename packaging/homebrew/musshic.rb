@@ -1,30 +1,46 @@
 class Musshic < Formula
-  desc "SSH-native TUI music player with server-side playlists"
+  desc "SSH-native music player for the terminal"
   homepage "https://github.com/utviklerno/musshic"
   url "https://github.com/utviklerno/musshic/archive/refs/tags/v0.3.1.tar.gz"
-  # Replace after creating the v0.3.1 tag:
-  #   curl -sL https://github.com/utviklerno/musshic/archive/refs/tags/v0.3.1.tar.gz \
-  #     | shasum -a 256
-  sha256 "REPLACE_WITH_RELEASE_TARBALL_SHA256"
+  sha256 "d549e96d810de3c8aa87504f6b6c3a44f76f586f922617985485650931ab2353"
   license "MIT"
   head "https://github.com/utviklerno/musshic.git", branch: "main"
 
-  depends_on "pkg-config" => :build
+  livecheck do
+    url :head
+    regex(/^v?(\d+(?:\.\d+)+)$/i)
+    strategy :git
+  end
+
   depends_on "rust" => :build
   depends_on "ffmpeg"
 
   on_linux do
+    depends_on "pkg-config" => :build
     depends_on "alsa-lib"
   end
 
   def install
-    # Installs both musshic and musshic-remote. They must stay side by side,
-    # because remote play uploads the sibling helper to the SSH host.
     system "cargo", "install", *std_cargo_args
   end
 
+  def caveats
+    <<~EOS
+      Local playback uses ffmpeg, which is installed as a dependency.
+
+      Remote playback (--remote) runs musshic-remote on the SSH host. A Homebrew
+      build on macOS provides a macOS helper, which cannot run on a Linux server.
+      To use remote playback against Linux, build the helper for that server and
+      point musshic at it:
+
+        MUSSHIC_REMOTE_HELPER=/path/to/linux/musshic-remote musshic --remote HOST
+
+      MPRIS media keys are available on Linux only.
+    EOS
+  end
+
   test do
-    assert_match "musshic", shell_output("#{bin}/musshic --version")
-    assert_predicate bin/"musshic-remote", :executable?
+    assert_match version.to_s, shell_output("#{bin}/musshic --version")
+    assert_path_exists bin/"musshic-remote"
   end
 end

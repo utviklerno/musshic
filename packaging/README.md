@@ -6,49 +6,38 @@ dependencies are `ffmpeg`/`ffprobe` and, on Linux, ALSA (linked by `cpal`).
 
 ## Homebrew
 
-Homebrew only accepts new formulae from a tap. Publish a repository named
-`homebrew-musshic` under your account and put `musshic.rb` in its `Formula/`
-directory.
+The tap lives at
+[utviklerno/homebrew-musshic](https://github.com/utviklerno/homebrew-musshic);
+`Formula/musshic.rb` is mirrored from `packaging/homebrew/musshic.rb`.
 
-### 1. Tag a release
-
-The stable formula URL points at a GitHub tag tarball:
+Users install with:
 
 ```bash
-git tag -a v0.3.1 -m "musshic 0.3.1"
-git push origin v0.3.1
-```
-
-### 2. Create the tap
-
-```bash
-brew tap-new utviklerno/musshic
-cp packaging/homebrew/musshic.rb \
-  "$(brew --repository)/Library/Taps/utviklerno/homebrew-musshic/Formula/"
-```
-
-Push that tap directory to `github.com/utviklerno/homebrew-musshic`.
-
-### 3. Fill in the checksum
-
-```bash
-curl -sL https://github.com/utviklerno/musshic/archive/refs/tags/v0.3.1.tar.gz \
-  | shasum -a 256
-```
-
-Put the result in `sha256`, then test:
-
-```bash
-brew install --build-from-source utviklerno/musshic/musshic
-brew test utviklerno/musshic/musshic
-brew audit --new --strict utviklerno/musshic/musshic
-```
-
-Users then install with:
-
-```bash
+brew trust utviklerno/musshic      # Homebrew 7+: third-party taps must be trusted
 brew install utviklerno/musshic/musshic
 ```
+
+### Updating the formula
+
+For each release, tag it, update the URL and checksum in
+`packaging/homebrew/musshic.rb`, then copy it into the tap:
+
+```bash
+git tag -a vX.Y.Z -m "musshic X.Y.Z"
+git push origin vX.Y.Z
+
+curl -sL "https://github.com/utviklerno/musshic/archive/refs/tags/vX.Y.Z.tar.gz" \
+  | shasum -a 256
+
+cp packaging/homebrew/musshic.rb \
+  "$(brew --repository)/Library/Taps/utviklerno/homebrew-musshic/Formula/"
+
+brew audit --strict musshic
+brew install --build-from-source musshic
+brew test musshic
+```
+
+Then commit and push the tap repository.
 
 Notes:
 
