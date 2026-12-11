@@ -38,7 +38,7 @@ same setup. The audio library itself is never written to.
   that hold for one second above 60 %. The green→yellow→orange→red palette is
   fixed and does not follow the UI theme.
 - **MPRIS** — media keys, Omarchy’s media OSD/bar, and MPRIS controllers drive
-  the player. `--no-mpris` disables it.
+  the player. Linux-only (needs D-Bus); `--no-mpris` disables it.
 - **Omarchy theme aware** — `theme = "omarchy"` follows the active theme on each
   workstation, including light themes.
 - **Tab completion** for resource paths, including remote folders.
@@ -47,10 +47,12 @@ same setup. The audio library itself is never written to.
 
 On the workstation:
 
-- Linux with PipeWire, PulseAudio or ALSA (`cpal`)
-- `ffmpeg` and `ffprobe`
+- Linux with PipeWire, PulseAudio or ALSA (`cpal`), or macOS
+  (CoreAudio, also via `cpal`)
+- `ffmpeg` and `ffprobe` (on macOS: `brew install ffmpeg`)
 - SSH key authentication (the app uses `BatchMode=yes`)
-- Rust 1.80+ to build
+- Rust 1.80+ to build, and on macOS the Xcode Command Line Tools
+  (`xcode-select --install`)
 
 On a remote host used for **local streaming**:
 
@@ -86,14 +88,26 @@ decoding work on that host.
 ## Build and install
 
 ```bash
-cd ~/development/musshic
 cargo build --release
-install -Dm755 target/release/musshic        ~/.local/bin/musshic
-install -Dm755 target/release/musshic-remote ~/.local/bin/musshic-remote
+mkdir -p ~/.local/bin
+install -m755 target/release/musshic        ~/.local/bin/musshic
+install -m755 target/release/musshic-remote ~/.local/bin/musshic-remote
 ```
+
+`~/.local/bin` must be on `PATH`. (The old `install -Dm755` form is GNU-only:
+macOS and BSD `install` do not create missing parent directories.)
 
 Both binaries must live in the same directory: `musshic` uploads its sibling
 `musshic-remote` when remote play is first used.
+
+On macOS, install the media tools first and make sure the compiler toolchain is
+present:
+
+```bash
+xcode-select --install        # once, for clang/CoreAudio headers
+brew install ffmpeg
+cargo build --release
+```
 
 Check the environment:
 
@@ -101,6 +115,45 @@ Check the environment:
 musshic selftest                         # tools, audio, theme
 musshic selftest /path/to/track.flac     # probe + decode + spectrum
 ```
+
+`selftest` exits non-zero when `ffmpeg`/`ffprobe` are missing on a local host
+(they are not needed on the workstation when the connected host decodes).
+
+### macOS notes
+
+Local playback and streaming from a remote Linux host work on macOS; audio goes
+through CoreAudio.
+
+- **Media keys / MPRIS** need a D-Bus session bus, which macOS does not have.
+  MPRIS is skipped silently there; media keys and `playerctl` are Linux-only.
+- **Themes:** Omarchy theme files do not exist on macOS, so the built-in theme
+  is used. Set one explicitly with `musshic config set theme dark|light`.
+- **Icons:** Nerd Font detection checks `~/Library/Fonts`, `/Library/Fonts` and
+  `/System/Library/Fonts` as well as Ghostty's macOS config location. Force it
+  with `MUSSHIC_ICONS=nerd` (or `MUSSHIC_NERD_FONT=1`) if detection misses.
+- **Remote playback (`--remote`)** runs `musshic-remote` on the SSH host, so the
+  helper must be a **Linux** binary. The helper built by `cargo build` on macOS
+  cannot run there. Build one for the server and point
+  `MUSSHIC_REMOTE_HELPER` at it, either on the server itself or in a Linux
+  container:
+
+  ```bash
+  # from the repository root. --platform linux/amd64 matches most servers;
+  # use linux/arm64 for an ARM server. CARGO_TARGET_DIR keeps the Linux build
+  # away from the macOS target/ directory.
+  docker run --rm --platform linux/amd64 -v "$PWD":/src -w /src \
+    -e CARGO_TARGET_DIR=/src/target/linux-amd64 \
+    rust:1-bookworm bash -c \
+    'apt-get update && apt-get install -y libasound2-dev && \
+     cargo build --release --bin musshic-remote'
+
+  MUSSHIC_REMOTE_HELPER=$PWD/target/linux-amd64/release/musshic-remote \
+    musshic --remote docker
+  ```
+
+  Without an override, remote play reports an incompatibility instead of
+  uploading a Mac binary. If the server already has a matching helper (uploaded
+  from a Linux machine), no local helper is needed.
 
 ## CLI
 
@@ -363,7 +416,9 @@ playback.
 
 **Binary portability:** the helper is uploaded from the same build as `musshic`
 and needs a compatible architecture and a server libc at least as new as the
-helper’s build environment.
+helper’s build environment. It must be a Linux executable: a helper built on
+macOS cannot run on the SSH host, so build one for the server and set
+`MUSSHIC_REMOTE_HELPER=/path/to/musshic-remote` (see “macOS notes”).
 
 ## MPRIS and media keys
 
@@ -372,6 +427,9 @@ While the TUI runs, musshic exposes:
 ```
 org.mpris.MediaPlayer2.musshic
 ```
+
+MPRIS uses D-Bus, so it is Linux-only; on macOS the service is skipped and the
+player runs normally without media-key integration.
 
 Supported: play, pause, play/pause, stop, next, previous, seek, position,
 volume, metadata, and playback status. Omarchy’s `XF86Audio*` bindings already
@@ -465,9 +523,10 @@ volume = 0.8
 
 Musshic uses Nerd Font glyphs for folders, tracks, playback state and the
 favourite heart when it can find a Nerd Font. Detection checks the configured
-font of Ghostty, kitty, Alacritty, WezTerm and foot, then falls back to
-whether any Nerd Font is installed. If none is found it uses plain symbols
-that work in any terminal.
+font of Ghostty, kitty, Alacritty, WezTerm and foot, then falls back to whether
+any Nerd Font is installed. The font search covers the usual Linux locations
+plus `~/Library/Fonts`, `/Library/Fonts` and `/System/Library/Fonts` on macOS.
+If none is found it uses plain symbols that work in any terminal.
 
 Set the choice explicitly when detection guesses wrong:
 
@@ -509,14 +568,20 @@ ALSA diagnostic lines are hidden so they do not flood the terminal.
 **“Not compatible for remote play”** — the menu or `--remote` prints reasons.
 Common causes: no PipeWire/PulseAudio session and `/dev/snd` not readable
 (add the user to `audio`), HDMI with no connected sink, missing `ffmpeg` or
-`libasound`, or a helper that cannot run on that architecture/libc.
+`libasound`, a helper that cannot run on that architecture/libc, or a helper
+built on macOS (which is not a Linux program — see “macOS notes”).
 
 **Durations stay `--:--`** — the batch is still running, the file is corrupt,
 or `ffprobe` cannot read it. `r` refreshes the listing/filter index.
 
+**`selftest` says `ffmpeg MISSING` on macOS** — local playback needs the media
+tools: `brew install ffmpeg`. They are not needed on the workstation when the
+connected SSH host decodes the stream.
+
 **Media keys do nothing** — check
 `busctl --user list | grep org.mpris.MediaPlayer2.musshic`. If missing, the
-app was probably started without a session bus (tmux/SSH).
+app was probably started without a session bus (tmux/SSH), or you are on macOS,
+where MPRIS/`playerctl` is not available.
 
 **“musshic-remote was not found next to musshic”** — install both binaries into
 the same directory.

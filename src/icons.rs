@@ -108,6 +108,8 @@ fn configured_font_is_nerd() -> Option<bool> {
     let program = env::var("TERM_PROGRAM").unwrap_or_default();
     let names = if program.eq_ignore_ascii_case("ghostty") {
         config_file(&["ghostty", "config"])
+            // macOS builds keep their default config in Application Support.
+            .or_else(|| app_support_file("com.mitchellh.ghostty/config"))
             .and_then(|path| read_fonts(&path, "font-family"))
     } else if term.contains("kitty") || program.eq_ignore_ascii_case("kitty") {
         config_file(&["kitty", "kitty.conf"])
@@ -118,6 +120,7 @@ fn configured_font_is_nerd() -> Option<bool> {
             .and_then(|path| read_fonts(&path, "family"))
     } else if program.eq_ignore_ascii_case("wezterm") {
         config_file(&["wezterm", "wezterm.lua"])
+            .or_else(|| app_support_file("wezterm/wezterm.lua"))
             .and_then(|path| read_fonts(&path, "font"))
     } else if term == "foot" || term == "foot-extra" {
         config_file(&["foot", "foot.ini"]).and_then(|path| read_fonts(&path, "font"))
@@ -135,6 +138,16 @@ fn config_file(parts: &[&str]) -> Option<PathBuf> {
         .map(PathBuf::from)
         .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))?;
     let path = parts.iter().fold(base, |path, part| path.join(part));
+    path.is_file().then_some(path)
+}
+
+/// macOS terminals that do not follow XDG store their config under
+/// `~/Library/Application Support/<app>/`.
+fn app_support_file(relative: &str) -> Option<PathBuf> {
+    let home = env::var_os("HOME")?;
+    let path = PathBuf::from(home)
+        .join("Library/Application Support")
+        .join(relative);
     path.is_file().then_some(path)
 }
 
@@ -214,11 +227,15 @@ fn scan_font_dirs() -> bool {
     let mut roots = vec![
         PathBuf::from("/usr/share/fonts"),
         PathBuf::from("/usr/local/share/fonts"),
+        // macOS system and user font locations.
+        PathBuf::from("/System/Library/Fonts"),
+        PathBuf::from("/Library/Fonts"),
     ];
     if let Some(home) = env::var_os("HOME") {
         let home = PathBuf::from(home);
         roots.push(home.join(".fonts"));
         roots.push(home.join(".local/share/fonts"));
+        roots.push(home.join("Library/Fonts"));
     }
     roots.iter().any(|root| scan_font_dir(root, 0))
 }

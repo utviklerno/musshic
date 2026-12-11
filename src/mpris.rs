@@ -77,7 +77,11 @@ impl MediaControls {
             }
         }
         if env::var_os("DBUS_SESSION_BUS_ADDRESS").is_none() {
-            eprintln!("musshic: MPRIS disabled (no session D-Bus)");
+            // macOS and Windows have no session bus by default; stay quiet there
+            // instead of printing a scary line on every launch.
+            if cfg!(target_os = "linux") {
+                eprintln!("musshic: MPRIS disabled (no session D-Bus)");
+            }
             return None;
         }
 

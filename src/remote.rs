@@ -4,7 +4,8 @@
 
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
-use std::io::{BufRead, BufReader, Write};
+use std::fs::File;
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -171,6 +172,16 @@ echo "snd_access=$acc"
 }
 
 fn local_helper() -> Result<PathBuf> {
+    if let Some(path) = std::env::var_os("MUSSHIC_REMOTE_HELPER") {
+        let path = PathBuf::from(path);
+        if path.is_file() {
+            return Ok(path);
+        }
+        bail!(
+            "MUSSHIC_REMOTE_HELPER points to {} but it is not a file",
+            path.display()
+        );
+    }
     let exe = std::env::current_exe().context("resolving the musshic binary")?;
     let dir = exe.parent().context("musshic has no parent directory")?;
     let helper = dir.join(HELPER);
@@ -182,6 +193,19 @@ fn local_helper() -> Result<PathBuf> {
             exe.display()
         )
     }
+}
+
+/// The helper runs on the SSH host, so it must be a Linux binary even when
+/// musshic itself runs on macOS.
+fn helper_is_linux_binary() -> bool {
+    let Ok(helper) = local_helper() else {
+        return false;
+    };
+    let mut magic = [0u8; 4];
+    File::open(helper)
+        .and_then(|mut file| file.read_exact(&mut magic))
+        .map(|_| magic == *b"\x7fELF")
+        .unwrap_or(false)
 }
 
 fn remote_probe(transport: &Transport) -> Result<Value> {
@@ -221,7 +245,22 @@ fn ensure_helper(transport: &Transport) -> Result<Value> {
         }
     }
 
-    let helper = local_helper()?;
+    let helper = match local_helper() {
+        Ok(helper) => helper,
+        Err(err) if !cfg!(target_os = "linux") => bail!(
+            "{err:#}. Remote playback runs {HELPER} on the SSH host, so it must be a \
+             Linux binary: build one for the server and set MUSSHIC_REMOTE_HELPER"
+        ),
+        Err(err) => return Err(err),
+    };
+    if !cfg!(target_os = "linux") && !helper_is_linux_binary() {
+        bail!(
+            "{} is not a Linux program, but remote playback runs the helper on the SSH host. \
+             Build musshic-remote for the server (or on the server) and point \
+             MUSSHIC_REMOTE_HELPER at it",
+            helper.display()
+        );
+    }
     let bytes = std::fs::read(&helper)
         .with_context(|| format!("reading {}", helper.display()))?;
     let script = "umask 077\n\
@@ -545,4 +584,33 @@ pub fn resample(values: &[f32], count: usize) -> Vec<f32> {
             values[low] * (1.0 - fraction) + values[high] * fraction
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn helper_with_magic(magic: &[u8]) -> PathBuf {
+        let path = std::env::temp_dir().join(format!(
+            "musshic-helper-{}-{}",
+            std::process::id(),
+            magic[0]
+        ));
+        let mut file = File::create(&path).unwrap();
+        file.write_all(magic).unwrap();
+        path
+    }
+
+    #[test]
+    fn detects_a_linux_helper_by_its_elf_magic() {
+        let elf = helper_with_magic(b"\x7fELF-not-really");
+        let mach = helper_with_magic(b"\xcf\xfa\xed\xfe-not-really");
+        std::env::set_var("MUSSHIC_REMOTE_HELPER", &elf);
+        assert!(helper_is_linux_binary());
+        std::env::set_var("MUSSHIC_REMOTE_HELPER", &mach);
+        assert!(!helper_is_linux_binary());
+        std::env::remove_var("MUSSHIC_REMOTE_HELPER");
+        let _ = std::fs::remove_file(elf);
+        let _ = std::fs::remove_file(mach);
+    }
 }

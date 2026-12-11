@@ -425,8 +425,11 @@ fn cmd_config(host_arg: Option<String>, args: &[String]) -> Result<()> {
 
 fn cmd_selftest(host_arg: Option<String>, args: &[String]) -> Result<()> {
     println!("musshic {} selftest", env!("CARGO_PKG_VERSION"));
-    println!("ffmpeg     {}", tool_version("ffmpeg"));
-    println!("ffprobe    {}", tool_version("ffprobe"));
+    let ffmpeg = tool_version("ffmpeg");
+    let ffprobe = tool_version("ffprobe");
+    let missing_media = ffmpeg == "MISSING" || ffprobe == "MISSING";
+    println!("ffmpeg     {ffmpeg}");
+    println!("ffprobe    {ffprobe}");
     println!("ssh        {}", tool_version("ssh"));
 
     let theme = Theme::load("omarchy");
@@ -505,6 +508,16 @@ fn cmd_selftest(host_arg: Option<String>, args: &[String]) -> Result<()> {
             .map(|level| format!("{level:.2}"))
             .collect();
         println!("spectrum   {}", levels.join(" "));
+    }
+
+    if missing_media && !transport.is_remote() {
+        println!();
+        if cfg!(target_os = "macos") {
+            println!("local playback needs ffmpeg and ffprobe: brew install ffmpeg");
+        } else {
+            println!("local playback needs ffmpeg and ffprobe on PATH (install them with your package manager)");
+        }
+        std::process::exit(1);
     }
     Ok(())
 }
