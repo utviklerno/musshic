@@ -1,8 +1,8 @@
 class Musshic < Formula
   desc "SSH-native music player for the terminal"
   homepage "https://github.com/utviklerno/musshic"
-  url "https://github.com/utviklerno/musshic/archive/refs/tags/v0.3.3.tar.gz"
-  sha256 "c6990f1ed58f9b04aac4ca8e0e6eae928246395ac9ce6f9e2c5dc47282a89fe3"
+  url "https://github.com/utviklerno/musshic/archive/refs/tags/v0.3.4.tar.gz"
+  sha256 "82bfba64c082d38122e0af0ce533c7933a8295146ee2c05230681ff5405452e6"
   license "MIT"
   head "https://github.com/utviklerno/musshic.git", branch: "main"
 
