@@ -179,7 +179,7 @@ through CoreAudio.
      cargo build --release --bin musshic-remote'
 
   MUSSHIC_REMOTE_HELPER=$PWD/target/linux-amd64/release/musshic-remote \
-    musshic --remote docker
+    musshic --remote MyServer
   ```
 
   Without an override, remote play reports an incompatibility instead of
@@ -194,28 +194,28 @@ Running with no arguments prints the help list.
 musshic                          # help
 musshic help                     # same
 musshic play                     # player, default host
-musshic docker                   # host shorthand: player on docker
-musshic docker --remote          # play on docker's speakers
-musshic --remote docker          # same, flags can come first
+musshic MyServer                 # host shorthand: player on MyServer
+musshic MyServer --remote        # play on MyServer's speakers
+musshic --remote MyServer        # same, flags can come first
 musshic play --no-mpris          # disable media-key integration
-musshic --host docker            # same as `musshic docker`
+musshic --host MyServer          # same as `musshic MyServer`
 ```
 
 Flags are honoured anywhere. A positional host and `--host` are both accepted,
 but conflicting values are an error:
 
 ```
-musshic: conflicting hosts: positional "docker" vs --host "worker"
+musshic: conflicting hosts: positional "MyServer" vs --host "worker"
 ```
 
 The host shorthand is for opening the player. Subcommands use `--host`:
 
 ```bash
-musshic --host docker init
-musshic --host docker library add Music /mnt/slowstore3tb/Torrents/Music
-musshic --host docker library list
-musshic --host docker playlist list
-musshic --host docker config set theme catppuccin
+musshic --host MyServer init
+musshic --host MyServer library add Music /mnt/slowstore3tb/Torrents/Music
+musshic --host MyServer library list
+musshic --host MyServer playlist list
+musshic --host MyServer config set theme catppuccin
 ```
 
 ### Commands
@@ -258,8 +258,8 @@ name = "worker"
 target = "worker"
 
 [[hosts]]
-name = "docker"
-target = "docker"
+name = "MyServer"
+target = "MyServer"
 ```
 
 Any name not listed is treated as a raw SSH target, so
@@ -430,7 +430,7 @@ Audio is decoded and played on the server; only state and spectrum levels are
 sent back over SSH:
 
 ```bash
-musshic --host docker --remote
+musshic --host MyServer --remote
 ```
 
 or `m` → **Remote play**. On first use the client probes compatibility, uploads
@@ -503,9 +503,9 @@ Resolution order: `~/.config/musshic/themes/<name>.toml`,
 Playlists are plain M3U files in `~/.musshic/playlists/` on the server.
 
 ```bash
-musshic --host docker playlist add ambient /srv/music/a.flac /srv/music/b.flac
-musshic --host docker playlist show ambient
-musshic --host docker playlist rm ambient
+musshic --host MyServer playlist add ambient /srv/music/a.flac /srv/music/b.flac
+musshic --host MyServer playlist show ambient
+musshic --host MyServer playlist rm ambient
 ```
 
 `P` loads a playlist as a normal track list (and starts the first track).
