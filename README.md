@@ -448,8 +448,7 @@ finishes. Stale batches are harmless.
 ## Spectrum
 
 - The analyser is stereo: the left channel fills the left half of the row, the
-  right channel the right half, with a dim divider between them. `L` and `R`
-  labels mark each side while the bars are below the top row.
+  right channel the right half, separated by a blank column.
 - Bars use `▁▂▃▄▅▆▇█`, 1/8-cell vertical resolution.
 - Peak markers are drawn **only when that band reaches 60 % or higher**.
 - Above 60 %, the marker keeps the gradient colour of its own peak height for

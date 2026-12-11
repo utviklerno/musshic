@@ -4398,7 +4398,7 @@ impl App {
             return;
         }
 
-        // Left and right get half the width each, with a divider column in
+        // Left and right get half the width each, with a blank column in
         // between. Very narrow terminals fall back to the left channel only.
         let width = inner.width as usize;
         let stereo = width >= 4;
@@ -4466,26 +4466,6 @@ impl App {
                 }
 
                 draw_peak_marker(buffer, x, inner, level, peaks[index], self.peak_style);
-            }
-        }
-
-        if stereo {
-            let x = inner.x + channel_bars as u16;
-            for y in inner.y..inner.bottom() {
-                buffer[(x, y)].set_symbol("│").set_fg(self.theme.dim);
-            }
-        }
-
-        // Channel letters, only where the bars have not drawn over the cell.
-        if inner.height > 0 {
-            let label = |buffer: &mut ratatui::buffer::Buffer, x: u16, text: &str| {
-                if buffer[(x, inner.y)].symbol() == " " {
-                    buffer[(x, inner.y)].set_symbol(text).set_fg(self.theme.dim);
-                }
-            };
-            label(buffer, inner.x, "L");
-            if stereo {
-                label(buffer, inner.x + channel_bars as u16 + 1, "R");
             }
         }
     }
