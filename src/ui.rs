@@ -22,7 +22,7 @@ use crate::playlist;
 use crate::remote::{self, CompatState, RemoteCompat, RemoteSession};
 use crate::search::{self, SearchIndex};
 use crate::spectrum::{PeakStyle, Spectrum};
-use crate::theme::Theme;
+use crate::theme::{self, Theme};
 use crate::transport::{Entry, PathKind, Transport};
 
 type ListResult = (u64, String, Result<Vec<Entry>, String>);
@@ -192,6 +192,7 @@ enum MenuAction {
     ToggleRemote,
     Filter,
     Resources,
+    Themes,
     Playlists,
     RefreshInventory,
     Help,
@@ -203,6 +204,66 @@ struct MenuEntry {
     hint: String,
     enabled: bool,
     action: MenuAction,
+}
+
+struct ThemeChoice {
+    value: String,
+    label: String,
+    hint: String,
+}
+
+fn same_theme(a: &str, b: &str) -> bool {
+    let canonical = |name: &str| match name.trim().to_ascii_lowercase().as_str() {
+        "omarchy" | "system" => "auto".to_string(),
+        "grayscale" | "gray" | "grey" => "greyscale".to_string(),
+        "green" | "terminal green" => "terminal-green".to_string(),
+        other => other.to_string(),
+    };
+    canonical(a) == canonical(b)
+}
+
+fn theme_choices() -> Vec<ThemeChoice> {
+    let mut choices = vec![
+        ThemeChoice {
+            value: "auto".into(),
+            label: "System".into(),
+            hint: "follow Omarchy · greyscale when absent".into(),
+        },
+        ThemeChoice {
+            value: "greyscale".into(),
+            label: "Greyscale".into(),
+            hint: "neutral monochrome".into(),
+        },
+        ThemeChoice {
+            value: "terminal-green".into(),
+            label: "Terminal Green".into(),
+            hint: "green on black".into(),
+        },
+    ];
+    for name in theme::custom_themes() {
+        if matches!(
+            name.to_ascii_lowercase().as_str(),
+            "auto"
+                | "system"
+                | "greyscale"
+                | "grayscale"
+                | "gray"
+                | "grey"
+                | "terminal-green"
+                | "terminal green"
+                | "green"
+                | "dark"
+                | "light"
+        ) {
+            continue;
+        }
+        choices.push(ThemeChoice {
+            value: name.clone(),
+            label: name,
+            hint: "custom theme file".into(),
+        });
+    }
+    choices
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -281,6 +342,7 @@ enum Popup {
     Playlists { selected: usize },
     Resources { selected: usize },
     Menu { selected: usize },
+    Themes { selected: usize },
     Filter { selected: usize },
     Fuzzy { query: String },
     SaveAs { input: String },
@@ -1746,6 +1808,7 @@ impl App {
                 }
             }
             KeyCode::Char('m') => self.open_menu(),
+            KeyCode::Char('t') => self.open_themes(),
             KeyCode::Char('v') => {
                 self.visualizer = !self.visualizer;
                 self.cfg.ui.visualizer = if self.visualizer {
@@ -1949,6 +2012,7 @@ impl App {
                                 }
                                 MenuAction::Filter => self.open_filter_modal(),
                                 MenuAction::Resources => self.open_resources(),
+                                MenuAction::Themes => self.open_themes(),
                                 MenuAction::Playlists => self.open_playlists(),
                                 MenuAction::RefreshInventory => {
                                     self.popup = None;
@@ -1962,6 +2026,40 @@ impl App {
                 }
                 _ => self.popup = Some(Popup::Menu { selected }),
             },
+            Popup::Themes { mut selected } => {
+                let count = theme_choices().len();
+                match key.code {
+                    KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('t') => {}
+                    KeyCode::Char('j') | KeyCode::Down => {
+                        if count > 0 {
+                            selected = (selected + 1).min(count - 1);
+                        }
+                        self.popup = Some(Popup::Themes { selected });
+                    }
+                    KeyCode::Char('k') | KeyCode::Up => {
+                        selected = selected.saturating_sub(1);
+                        self.popup = Some(Popup::Themes { selected });
+                    }
+                    KeyCode::Char(c @ '1'..='9') => {
+                        let index = c as usize - '1' as usize;
+                        match theme_choices().get(index) {
+                            Some(choice) => {
+                                let value = choice.value.clone();
+                                self.apply_theme(&value);
+                            }
+                            None => self.popup = Some(Popup::Themes { selected }),
+                        }
+                    }
+                    KeyCode::Enter => match theme_choices().get(selected) {
+                        Some(choice) => {
+                            let value = choice.value.clone();
+                            self.apply_theme(&value);
+                        }
+                        None => self.popup = Some(Popup::Themes { selected }),
+                    },
+                    _ => self.popup = Some(Popup::Themes { selected }),
+                }
+            }
             Popup::Playlists { mut selected } => match key.code {
                 KeyCode::Esc | KeyCode::Char('q') => {}
                 KeyCode::PageDown => {
@@ -2642,6 +2740,23 @@ impl App {
         self.popup = Some(Popup::Menu { selected: 0 });
     }
 
+    fn open_themes(&mut self) {
+        let choices = theme_choices();
+        let selected = choices
+            .iter()
+            .position(|choice| same_theme(&choice.value, &self.cfg.ui.theme))
+            .unwrap_or(0);
+        self.popup = Some(Popup::Themes { selected });
+    }
+
+    fn apply_theme(&mut self, value: &str) {
+        self.cfg.ui.theme = value.to_string();
+        self.theme = Theme::load(value);
+        self.config_dirty = true;
+        self.popup = None;
+        self.set_status(format!("theme: {}", self.theme.name));
+    }
+
     fn open_filter_modal(&mut self) {
         if !self.browser.has_root() {
             self.set_error("add a resource before filtering");
@@ -3053,6 +3168,12 @@ impl App {
             hint: "add, open or remove music folders".into(),
             enabled: true,
             action: MenuAction::Resources,
+        });
+        entries.push(MenuEntry {
+            label: "Theme".into(),
+            hint: "system, greyscale, terminal green or custom".into(),
+            enabled: true,
+            action: MenuAction::Themes,
         });
         entries.push(MenuEntry {
             label: "Playlists".into(),
@@ -4641,6 +4762,62 @@ impl App {
                     layout[1],
                 );
             }
+            Popup::Themes { selected } => {
+                let layout = Layout::default()
+                    .direction(Direction::Vertical)
+                    .constraints(vec![Constraint::Min(1), Constraint::Length(1)])
+                    .split(inner);
+                let choices = theme_choices();
+                let items: Vec<ListItem> = choices
+                    .iter()
+                    .enumerate()
+                    .map(|(index, choice)| {
+                        let marker = if same_theme(&choice.value, &self.cfg.ui.theme) {
+                            "* "
+                        } else {
+                            "  "
+                        };
+                        ListItem::new(Line::from(vec![
+                            Span::styled(marker, Style::default().fg(self.theme.accent)),
+                            Span::styled(
+                                format!("{}. ", index + 1),
+                                Style::default().fg(self.theme.dim),
+                            ),
+                            Span::styled(
+                                format!("{:<18}", choice.label),
+                                Style::default()
+                                    .fg(self.theme.fg)
+                                    .add_modifier(Modifier::BOLD),
+                            ),
+                            Span::styled(
+                                choice.hint.clone(),
+                                Style::default().fg(self.theme.dim),
+                            ),
+                        ]))
+                    })
+                    .collect();
+                let list = List::new(items).highlight_style(
+                    Style::default()
+                        .bg(self.theme.selection)
+                        .fg(self.theme.accent)
+                        .add_modifier(Modifier::BOLD),
+                );
+                let visible = layout[0].height as usize;
+                let mut state = ListState::default();
+                if !choices.is_empty() {
+                    let selected = selected.min(choices.len() - 1);
+                    state.select(Some(selected));
+                    *state.offset_mut() = centered_offset(selected, choices.len(), visible);
+                }
+                frame.render_stateful_widget(list, layout[0], &mut state);
+                frame.render_widget(
+                    Paragraph::new(Span::styled(
+                        " 1-9 apply · enter apply · j/k move · esc close",
+                        Style::default().fg(self.theme.dim),
+                    )),
+                    layout[1],
+                );
+            }
             Popup::Playlists { selected } => {
                 let layout = Layout::default()
                     .direction(Direction::Vertical)
@@ -4873,6 +5050,7 @@ impl App {
                     Line::from("s / S            save current list / save as"),
                     Line::from("r                refresh listing / reindex filter"),
                     Line::from("v                toggle spectrum"),
+                    Line::from("t                theme picker (system, greyscale, green, custom)"),
                     Line::from("q                quit"),
                     Line::from(Span::styled(
                         "playlists and config live in ~/.musshic on the connected host",

@@ -552,8 +552,17 @@ the session or import the environment.
 
 ## Themes
 
-The server stores only a preference. `theme = "omarchy"` follows the active
-Omarchy theme on whichever workstation is running:
+Press `t` in the player for the theme picker:
+
+1. **System** — follow the active Omarchy theme; greyscale if Omarchy is absent
+2. **Greyscale** — built-in neutral monochrome palette
+3. **Terminal Green** — built-in green-on-black palette
+
+Number keys apply immediately; `Enter` applies the highlighted entry. Custom
+themes appear after the built-ins.
+
+The server stores only a preference. `theme = "omarchy"` (or `auto`/`system`)
+follows the active Omarchy theme on whichever workstation is running:
 
 ```
 ~/.local/state/omarchy/current/theme/colors.toml
@@ -571,6 +580,48 @@ musshic config set theme light        # built-in light
 Resolution order: `~/.config/musshic/themes/<name>.toml`,
 `~/.config/omarchy/themes/<name>/colors.toml`, then
 `/usr/share/omarchy/themes/<name>/colors.toml`.
+
+### Custom themes
+
+Create a file on the machine running the TUI (not the SSH host):
+`~/.config/musshic/themes/<name>.toml`, `.yaml` or `.yml`. It appears in the
+`t` picker and can be selected with `musshic config set theme <name>`.
+
+The smallest useful theme is a background, foreground and accent:
+
+```toml
+# ~/.config/musshic/themes/mine.toml
+background = "#101014"
+foreground = "#d8dee9"
+accent = "#89b4fa"
+```
+
+The same file in YAML (quote colours so `#` is not read as a comment):
+
+```yaml
+# ~/.config/musshic/themes/mine.yaml
+background: "#101014"
+foreground: "#d8dee9"
+accent: "#89b4fa"
+```
+
+Optional keys:
+
+| Key | Meaning |
+| --- | --- |
+| `selection` | selected-row background |
+| `lighter_background` / `panel` | panels and dialogs |
+| `dark_foreground` / `dim` | secondary text |
+| `muted` | borders (also used for `dim` when set alone) |
+| `border` | explicit border colour |
+| `red` / `error` | errors |
+| `yellow` / `warn` | warnings |
+| `green` / `good` | success |
+| `mode` | `"light"` or `"dark"`; inferred from background when omitted |
+
+Short aliases `bg`, `fg`, `text`, `dim` and `panel` work as well. Missing
+colours are derived from the background and foreground, so a three-line theme
+is enough.
 
 When Omarchy is not present (macOS, a plain Linux desktop) or the named theme
 cannot be found, the fallback is the built-in **greyscale** palette, not a
@@ -719,7 +770,8 @@ the same directory.
 | `Shift+R` | unlike track or album |
 | `f` / `F` | filter (artist / album / last added) |
 | `P` | playlists |
-| `m` | menu (remote play, filter, resources, playlists, help, quit) |
+| `m` | menu (remote play, filter, resources, theme, playlists, help, quit) |
+| `t` | theme picker (system, greyscale, terminal green, custom) |
 | `s` / `S` | save visible list / save as |
 | `r` | refresh current listing / reindex filter (bypasses cache) |
 | `v` | toggle spectrum |

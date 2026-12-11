@@ -6,8 +6,9 @@
 //! directories, so `theme = "catppuccin"` works without duplicating a palette.
 
 use ratatui::style::Color;
+use serde::Deserialize;
+use std::fs;
 use std::path::{Path, PathBuf};
-use toml::Value;
 
 #[derive(Debug, Clone)]
 pub struct Theme {
@@ -83,6 +84,23 @@ fn builtin_light(name: &str) -> Theme {
     }
 }
 
+fn builtin_terminal_green(name: &str) -> Theme {
+    Theme {
+        name: name.to_string(),
+        light: false,
+        bg: rgb("#030803"),
+        fg: rgb("#33ff66"),
+        dim: rgb("#1e8a3a"),
+        accent: rgb("#7dffa0"),
+        selection: rgb("#0d2b14"),
+        panel: rgb("#061008"),
+        border: rgb("#145c28"),
+        error: rgb("#b4ffc4"),
+        warn: rgb("#66ff88"),
+        good: rgb("#33cc55"),
+    }
+}
+
 pub fn rgb(hex: &str) -> Color {
     parse_hex(hex).unwrap_or(Color::Reset)
 }
@@ -100,6 +118,46 @@ fn parse_hex(hex: &str) -> Option<Color> {
 
 fn home() -> Option<PathBuf> {
     std::env::var_os("HOME").map(PathBuf::from)
+}
+
+fn config_home() -> Option<PathBuf> {
+    if let Some(dir) = std::env::var_os("XDG_CONFIG_HOME") {
+        if !dir.is_empty() {
+            return Some(PathBuf::from(dir));
+        }
+    }
+    Some(home()?.join(".config"))
+}
+
+/// Directory for user-created themes, on the machine running the TUI.
+pub fn themes_dir() -> Option<PathBuf> {
+    Some(config_home()?.join("musshic/themes"))
+}
+
+/// Theme names from `~/.config/musshic/themes/*.toml|yaml|yml`.
+pub fn custom_themes() -> Vec<String> {
+    let Some(dir) = themes_dir() else {
+        return Vec::new();
+    };
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.path();
+            let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+            if !matches!(ext.as_str(), "toml" | "yaml" | "yml") {
+                return None;
+            }
+            path.file_stem()
+                .map(|stem| stem.to_string_lossy().to_string())
+                .filter(|name| !name.is_empty())
+        })
+        .collect();
+    names.sort_by_key(|name| name.to_ascii_lowercase());
+    names.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+    names
 }
 
 fn state_theme_dir() -> Option<PathBuf> {
@@ -131,19 +189,24 @@ fn current_theme_name() -> Option<String> {
 impl Theme {
     pub fn load(name: &str) -> Theme {
         let name = name.trim();
-        if name.eq_ignore_ascii_case("dark") {
-            return builtin_dark("dark");
-        }
-        if name.eq_ignore_ascii_case("light") {
-            return builtin_light("light");
-        }
-        if name.eq_ignore_ascii_case("omarchy") || name.eq_ignore_ascii_case("auto") {
-            if let Some(theme) = load_omarchy() {
-                return theme;
+        match name.to_ascii_lowercase().as_str() {
+            "dark" => return builtin_dark("dark"),
+            "light" => return builtin_light("light"),
+            "greyscale" | "grayscale" | "grey" | "gray" => {
+                return builtin_greyscale("greyscale")
             }
-            // macOS and other non-Omarchy systems have no Omarchy theme.
-            // Stay neutral instead of imposing a coloured palette.
-            return builtin_greyscale("greyscale");
+            "terminal-green" | "terminal green" | "green" => {
+                return builtin_terminal_green("Terminal Green")
+            }
+            "omarchy" | "auto" | "system" => {
+                if let Some(theme) = load_omarchy() {
+                    return theme;
+                }
+                // macOS and other non-Omarchy systems have no Omarchy theme.
+                // Stay neutral instead of imposing a coloured palette.
+                return builtin_greyscale("greyscale");
+            }
+            _ => {}
         }
         if let Some(theme) = load_named(name) {
             return theme;
@@ -152,14 +215,90 @@ impl Theme {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+enum ColorFormat {
+    Toml,
+    Yaml,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct RawColors {
+    #[serde(alias = "bg")]
+    background: Option<String>,
+    #[serde(alias = "fg", alias = "text")]
+    foreground: Option<String>,
+    accent: Option<String>,
+    #[serde(alias = "panel")]
+    lighter_background: Option<String>,
+    selection: Option<String>,
+    #[serde(alias = "dim")]
+    dark_foreground: Option<String>,
+    muted: Option<String>,
+    border: Option<String>,
+    mode: Option<String>,
+    red: Option<String>,
+    yellow: Option<String>,
+    green: Option<String>,
+    error: Option<String>,
+    warn: Option<String>,
+    good: Option<String>,
+}
+
+impl RawColors {
+    fn into_theme(self, name: String) -> Option<Theme> {
+        let parse = |value: &Option<String>| value.as_deref().and_then(parse_hex);
+        let bg = parse(&self.background)?;
+        let fg = parse(&self.foreground)?;
+        let accent = parse(&self.accent).unwrap_or(fg);
+        let mode_light = self
+            .mode
+            .as_deref()
+            .map(|mode| mode.eq_ignore_ascii_case("light"))
+            .unwrap_or_else(|| luminance(bg) > 0.55);
+
+        let panel = parse(&self.lighter_background)
+            .unwrap_or_else(|| blend(bg, fg, 0.06));
+        let selection = parse(&self.selection).unwrap_or_else(|| blend(bg, fg, 0.16));
+        let dim = parse(&self.dark_foreground)
+            .or_else(|| parse(&self.muted))
+            .unwrap_or_else(|| blend(fg, bg, 0.45));
+        let border = parse(&self.border).or_else(|| parse(&self.muted)).unwrap_or(dim);
+
+        let red = parse(&self.error)
+            .or_else(|| parse(&self.red))
+            .unwrap_or_else(|| rgb("#f38ba8"));
+        let yellow = parse(&self.warn)
+            .or_else(|| parse(&self.yellow))
+            .unwrap_or_else(|| rgb("#f9e2af"));
+        let green = parse(&self.good)
+            .or_else(|| parse(&self.green))
+            .unwrap_or_else(|| rgb("#a6e3a1"));
+
+        Some(Theme {
+            name,
+            light: mode_light,
+            bg,
+            fg,
+            dim,
+            accent,
+            selection,
+            panel,
+            border,
+            error: red,
+            warn: yellow,
+            good: green,
+        })
+    }
+}
+
 fn load_omarchy() -> Option<Theme> {
     let dir = state_theme_dir().or_else(legacy_current_theme_dir)?;
     let colors = dir.join("colors.toml");
-    let text = std::fs::read_to_string(&colors).ok()?;
+    let text = fs::read_to_string(&colors).ok()?;
     let name = current_theme_name()
         .or_else(|| dir.file_name().map(|s| s.to_string_lossy().to_string()))
         .unwrap_or_else(|| "omarchy".into());
-    from_colors(name, &text)
+    from_text(name, &text, ColorFormat::Toml)
 }
 
 fn load_named(name: &str) -> Option<Theme> {
@@ -173,21 +312,38 @@ fn load_named(name: &str) -> Option<Theme> {
         return from_path(&path, name);
     }
 
-    let candidates = [
-        home.join(format!(".config/musshic/themes/{name}.toml")),
+    let mut candidates: Vec<(PathBuf, ColorFormat)> = Vec::new();
+    if let Some(dir) = themes_dir() {
+        candidates.push((dir.join(format!("{name}.toml")), ColorFormat::Toml));
+        candidates.push((dir.join(format!("{name}.yaml")), ColorFormat::Yaml));
+        candidates.push((dir.join(format!("{name}.yml")), ColorFormat::Yaml));
+    }
+    candidates.push((
         home.join(format!(".config/omarchy/themes/{name}/colors.toml")),
+        ColorFormat::Toml,
+    ));
+    candidates.push((
         PathBuf::from(format!("/usr/share/omarchy/themes/{name}/colors.toml")),
-    ];
-    for path in candidates {
+        ColorFormat::Toml,
+    ));
+    for (path, format) in candidates {
         if path.is_file() {
-            return from_path(&path, name);
+            let text = fs::read_to_string(&path).ok()?;
+            let display = if name.starts_with('/') || name.starts_with('~') {
+                path.file_stem()
+                    .map(|s| s.to_string_lossy().to_string())
+                    .unwrap_or_else(|| name.to_string())
+            } else {
+                name.to_string()
+            };
+            return from_text(display, &text, format);
         }
     }
     None
 }
 
 fn from_path(path: &Path, name: &str) -> Option<Theme> {
-    let text = std::fs::read_to_string(path).ok()?;
+    let text = fs::read_to_string(path).ok()?;
     let display = if name.starts_with('/') || name.starts_with('~') {
         path.file_stem()
             .map(|s| s.to_string_lossy().to_string())
@@ -195,47 +351,24 @@ fn from_path(path: &Path, name: &str) -> Option<Theme> {
     } else {
         name.to_string()
     };
-    from_colors(display, &text)
+    let format = match path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .map(|ext| ext.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("yaml" | "yml") => ColorFormat::Yaml,
+        _ => ColorFormat::Toml,
+    };
+    from_text(display, &text, format)
 }
 
-fn from_colors(name: String, text: &str) -> Option<Theme> {
-    let value: Value = toml::from_str(text).ok()?;
-    let get = |key: &str| value.get(key).and_then(Value::as_str).and_then(parse_hex);
-
-    let bg = get("background")?;
-    let fg = get("foreground")?;
-    let accent = get("accent").unwrap_or(fg);
-    let mode_light = value
-        .get("mode")
-        .and_then(Value::as_str)
-        .map(|m| m.eq_ignore_ascii_case("light"))
-        .unwrap_or_else(|| luminance(bg) > 0.55);
-
-    let panel = get("lighter_background").unwrap_or_else(|| blend(bg, fg, 0.06));
-    let selection = get("selection").unwrap_or_else(|| blend(bg, fg, 0.16));
-    let dim = get("dark_foreground")
-        .or_else(|| get("muted"))
-        .unwrap_or_else(|| blend(fg, bg, 0.45));
-    let border = get("muted").unwrap_or(dim);
-
-    let red = get("red").unwrap_or_else(|| rgb("#f38ba8"));
-    let yellow = get("yellow").unwrap_or_else(|| rgb("#f9e2af"));
-    let green = get("green").unwrap_or_else(|| rgb("#a6e3a1"));
-
-    Some(Theme {
-        name,
-        light: mode_light,
-        bg,
-        fg,
-        dim,
-        accent,
-        selection,
-        panel,
-        border,
-        error: red,
-        warn: yellow,
-        good: green,
-    })
+fn from_text(name: String, text: &str, format: ColorFormat) -> Option<Theme> {
+    let raw: RawColors = match format {
+        ColorFormat::Toml => toml::from_str(text).ok()?,
+        ColorFormat::Yaml => serde_yaml::from_str(text).ok()?,
+    };
+    raw.into_theme(name)
 }
 
 pub fn luminance(color: Color) -> f32 {
@@ -285,6 +418,89 @@ mod tests {
                 other => panic!("greyscale theme used non-RGB colour: {other:?}"),
             }
         }
+    }
+
+    #[test]
+    fn terminal_green_is_green() {
+        let theme = builtin_terminal_green("Terminal Green");
+        for color in [
+            theme.bg,
+            theme.fg,
+            theme.dim,
+            theme.accent,
+            theme.selection,
+            theme.panel,
+            theme.border,
+            theme.error,
+            theme.warn,
+            theme.good,
+        ] {
+            match color {
+                Color::Rgb(r, g, b) => assert!(
+                    g >= r && g >= b,
+                    "terminal green used a non-green colour: {r} {g} {b}"
+                ),
+                other => panic!("terminal green used non-RGB colour: {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn loads_theme_files_from_toml_and_yaml() {
+        let toml_text = r##"
+            background = "#101010"
+            foreground = "#e0e0e0"
+            accent = "#ff0000"
+            muted = "#808080"
+        "##;
+        let theme = from_text("toml-theme".into(), toml_text, ColorFormat::Toml).unwrap();
+        assert_eq!(theme.bg, Color::Rgb(16, 16, 16));
+        assert_eq!(theme.accent, Color::Rgb(255, 0, 0));
+        assert_eq!(theme.dim, Color::Rgb(128, 128, 128));
+
+        let yaml_text = r##"
+            bg: "#101010"
+            fg: "#e0e0e0"
+            accent: "#00ff00"
+            selection: "#303030"
+        "##;
+        let theme = from_text("yaml-theme".into(), yaml_text, ColorFormat::Yaml).unwrap();
+        assert_eq!(theme.bg, Color::Rgb(16, 16, 16));
+        assert_eq!(theme.accent, Color::Rgb(0, 255, 0));
+        assert_eq!(theme.selection, Color::Rgb(0x30, 0x30, 0x30));
+    }
+
+    #[test]
+    fn builtin_names_resolve_without_files() {
+        assert_eq!(Theme::load("greyscale").name, "greyscale");
+        assert_eq!(Theme::load("gray").name, "greyscale");
+        assert_eq!(Theme::load("terminal-green").name, "Terminal Green");
+        assert_eq!(Theme::load("dark").name, "dark");
+        assert_eq!(Theme::load("light").name, "light");
+    }
+
+    #[test]
+    fn from_path_reads_yaml_and_toml_files() {
+        let dir = std::env::temp_dir().join(format!("musshic-theme-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+
+        let yaml = dir.join("mine.yaml");
+        fs::write(&yaml, "bg: \"#000000\"\nfg: \"#ffffff\"\naccent: \"#00ff00\"\n").unwrap();
+        let theme = from_path(&yaml, "mine").unwrap();
+        assert_eq!(theme.bg, Color::Rgb(0, 0, 0));
+        assert_eq!(theme.accent, Color::Rgb(0, 255, 0));
+
+        let toml_path = dir.join("other.toml");
+        fs::write(
+            &toml_path,
+            "background = \"#ffffff\"\nforeground = \"#000000\"\n",
+        )
+        .unwrap();
+        let theme = from_path(&toml_path, "other").unwrap();
+        assert_eq!(theme.bg, Color::Rgb(255, 255, 255));
+        assert_eq!(theme.fg, Color::Rgb(0, 0, 0));
+
+        fs::remove_dir_all(&dir).ok();
     }
 }
 
