@@ -85,24 +85,11 @@ install -m700 ffmpeg ffprobe ~/.musshic/bin/
 `musshic --host HOST selftest /path/to/track` shows whether probing and
 decoding work on that host.
 
-## Build and install
+## Install
 
-```bash
-cargo build --release
-mkdir -p ~/.local/bin
-install -m755 target/release/musshic        ~/.local/bin/musshic
-install -m755 target/release/musshic-remote ~/.local/bin/musshic-remote
-```
-
-`~/.local/bin` must be on `PATH`. (The old `install -Dm755` form is GNU-only:
-macOS and BSD `install` do not create missing parent directories.)
-
-Both binaries must live in the same directory: `musshic` uploads its sibling
-`musshic-remote` when remote play is first used.
-
-The installer does the build and install in one step, verifies the CPU
-architecture of both binaries, and adds the install directory to `PATH` if it is
-not already there:
+The installer builds and installs in one step, verifies the CPU architecture of
+both binaries, and adds the install directory to `PATH` if it is not already
+there:
 
 ```bash
 ./install.sh                  # build, then re-execute with sudo to install
@@ -114,14 +101,8 @@ sudo ./install.sh             # build as $SUDO_USER, install system-wide
 It installs to `/usr/local/bin` by default and warns when `ffmpeg`/`ffprobe`
 are missing; install those first with `brew install ffmpeg`.
 
-On macOS, install the media tools first and make sure the compiler toolchain is
-present:
-
-```bash
-xcode-select --install        # once, for clang/CoreAudio headers
-brew install ffmpeg
-cargo build --release
-```
+Both binaries must live in the same directory: `musshic` uploads its sibling
+`musshic-remote` when remote play is first used.
 
 Check the environment:
 
@@ -133,7 +114,28 @@ musshic selftest /path/to/track.flac     # probe + decode + spectrum
 `selftest` exits non-zero when `ffmpeg`/`ffprobe` are missing on a local host
 (they are not needed on the workstation when the connected host decodes).
 
-### macOS notes
+## Build from source
+
+```bash
+cargo build --release
+mkdir -p ~/.local/bin
+install -m755 target/release/musshic        ~/.local/bin/musshic
+install -m755 target/release/musshic-remote ~/.local/bin/musshic-remote
+```
+
+`~/.local/bin` must be on `PATH`. (The old `install -Dm755` form is GNU-only:
+macOS and BSD `install` do not create missing parent directories.)
+
+On macOS, install the media tools first and make sure the compiler toolchain is
+present:
+
+```bash
+xcode-select --install        # once, for clang/CoreAudio headers
+brew install ffmpeg
+cargo build --release
+```
+
+## macOS notes
 
 Local playback and streaming from a remote Linux host work on macOS; audio goes
 through CoreAudio.
