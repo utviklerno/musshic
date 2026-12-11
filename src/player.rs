@@ -9,6 +9,8 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
+use crate::spectrum::Bands;
+
 pub const SAMPLE_RATE: u32 = 48_000;
 
 /// ALSA writes errors straight to stderr when it cannot open a device. Hide
@@ -101,7 +103,7 @@ impl Ring {
 
 struct Shared {
     ring: Mutex<Ring>,
-    monitor: Mutex<VecDeque<f32>>,
+    monitor: Mutex<VecDeque<(f32, f32)>>,
     volume: AtomicU32,
     paused: AtomicBool,
     position: AtomicU64,
@@ -169,13 +171,21 @@ impl Shared {
         self.active.store(true, Ordering::SeqCst);
     }
 
-    fn monitor_snapshot(&self) -> Vec<f32> {
+    fn monitor_snapshot(&self) -> Bands {
         let monitor = match self.monitor.lock() {
             Ok(m) => m,
-            Err(_) => return Vec::new(),
+            Err(_) => return Bands::default(),
         };
         let take = monitor.len().min(8192);
-        monitor.iter().skip(monitor.len() - take).copied().collect()
+        let mut bands = Bands {
+            left: Vec::with_capacity(take),
+            right: Vec::with_capacity(take),
+        };
+        for &(left, right) in monitor.iter().skip(monitor.len() - take) {
+            bands.left.push(left);
+            bands.right.push(right);
+        }
+        bands
     }
 }
 
@@ -317,7 +327,7 @@ impl Player {
         self.shared.position_secs()
     }
 
-    pub fn monitor_snapshot(&self) -> Vec<f32> {
+    pub fn monitor_snapshot(&self) -> Bands {
         self.shared.monitor_snapshot()
     }
 
@@ -395,7 +405,7 @@ where
                             if monitor.len() >= MONITOR_CAP {
                                 monitor.pop_front();
                             }
-                            monitor.push_back((sample.0 + sample.1) * 0.5);
+                            monitor.push_back(sample);
                         }
                         sample
                     }
@@ -595,10 +605,28 @@ mod tests {
 
         let monitor = shared.monitor.lock().unwrap();
         assert_eq!(monitor.len(), 2);
-        assert!((monitor[0] - 1.0).abs() < f32::EPSILON);
-        assert!((monitor[1] - 0.5).abs() < f32::EPSILON);
+        assert!((monitor[0].0 - 1.0).abs() < f32::EPSILON);
+        assert!((monitor[1].1 - 0.5).abs() < f32::EPSILON);
         assert!((data[0] - 1.0).abs() < f32::EPSILON);
         assert!((data[3] - 0.5).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn monitor_snapshot_keeps_channels_separate() {
+        let shared = Shared::new(1.0);
+        shared.active.store(true, Ordering::SeqCst);
+        shared
+            .ring
+            .lock()
+            .unwrap()
+            .push_slice(&[(1.0, -0.5), (0.25, 0.75)]);
+
+        let mut data = [0.0f32; 4];
+        fill(&mut data, 2, &shared);
+
+        let bands = shared.monitor_snapshot();
+        assert_eq!(bands.left, vec![1.0, 0.25]);
+        assert_eq!(bands.right, vec![-0.5, 0.75]);
     }
 
     #[test]

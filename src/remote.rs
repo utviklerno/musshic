@@ -14,11 +14,12 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::player::PlayerEvent;
+use crate::spectrum::Bands;
 use crate::transport::Transport;
 use crate::VERSION;
 
 const HELPER: &str = "musshic-remote";
-const PROTOCOL_VERSION: u32 = 1;
+const PROTOCOL_VERSION: u32 = 2;
 const REMOTE_BARS: usize = 128;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -304,8 +305,8 @@ struct RemoteShared {
     paused: AtomicBool,
     active: AtomicBool,
     ready: AtomicBool,
-    bars: Mutex<Vec<f32>>,
-    peaks: Mutex<Vec<f32>>,
+    bars: Mutex<Bands>,
+    peaks: Mutex<Bands>,
 }
 
 impl RemoteShared {
@@ -315,8 +316,8 @@ impl RemoteShared {
             paused: AtomicBool::new(false),
             active: AtomicBool::new(false),
             ready: AtomicBool::new(false),
-            bars: Mutex::new(Vec::new()),
-            peaks: Mutex::new(Vec::new()),
+            bars: Mutex::new(Bands::default()),
+            peaks: Mutex::new(Bands::default()),
         }
     }
 
@@ -407,10 +408,16 @@ impl RemoteSession {
                     }
                     "spectrum" => {
                         if let Ok(mut bars) = reader_shared.bars.lock() {
-                            *bars = numbers(&value["bars"]);
+                            *bars = Bands {
+                                left: numbers(&value["bars_l"]),
+                                right: numbers(&value["bars_r"]),
+                            };
                         }
                         if let Ok(mut peaks) = reader_shared.peaks.lock() {
-                            *peaks = numbers(&value["peaks"]);
+                            *peaks = Bands {
+                                left: numbers(&value["peaks_l"]),
+                                right: numbers(&value["peaks_r"]),
+                            };
                         }
                     }
                     "ended" => {
@@ -519,7 +526,7 @@ impl RemoteSession {
         self.events.lock().ok()?.try_recv().ok()
     }
 
-    pub fn bars(&self) -> Vec<f32> {
+    pub fn bars(&self) -> Bands {
         self.shared
             .bars
             .lock()
@@ -527,7 +534,7 @@ impl RemoteSession {
             .unwrap_or_default()
     }
 
-    pub fn peaks(&self) -> Vec<f32> {
+    pub fn peaks(&self) -> Bands {
         self.shared
             .peaks
             .lock()

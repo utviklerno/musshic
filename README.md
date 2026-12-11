@@ -33,10 +33,11 @@ same setup. The audio library itself is never written to.
   view (one SSH call remotely), cached locally.
 - **Filter view** — drill down by artist → albums → tracks, or browse albums by
   title or last added.
-- **Spectrum analyser** — 4096-point FFT, 1/8-cell Unicode bars
-  (`▁▂▃▄▅▆▇█`), log-spaced 30 Hz–18 kHz, smoothing, and narrow peak markers
-  that hold for one second above 60 %. The green→yellow→orange→red palette is
-  fixed and does not follow the UI theme.
+- **Stereo spectrum analyser** — 4096-point FFT per channel, left and right
+  shown side by side, 1/8-cell Unicode bars (`▁▂▃▄▅▆▇█`), log-spaced 30 Hz–18
+  kHz, smoothing, and narrow peak markers that hold for one second above 60 %.
+  The green→yellow→orange→red palette is fixed and does not follow the UI
+  theme.
 - **MPRIS** — media keys, Omarchy’s media OSD/bar, and MPRIS controllers drive
   the player. Linux-only (needs D-Bus); `--no-mpris` disables it.
 - **Omarchy theme aware** — `theme = "omarchy"` follows the active theme on each
@@ -446,6 +447,9 @@ finishes. Stale batches are harmless.
 
 ## Spectrum
 
+- The analyser is stereo: the left channel fills the left half of the row, the
+  right channel the right half, with a dim divider between them. `L` and `R`
+  labels mark each side while the bars are below the top row.
 - Bars use `▁▂▃▄▅▆▇█`, 1/8-cell vertical resolution.
 - Peak markers are drawn **only when that band reaches 60 % or higher**.
 - Above 60 %, the marker keeps the gradient colour of its own peak height for

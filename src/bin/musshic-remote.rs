@@ -6,10 +6,10 @@ use std::thread;
 use std::time::Duration;
 
 use musshic::player::{self, Player, PlayerEvent};
-use musshic::spectrum::Spectrum;
+use musshic::spectrum::StereoSpectrum;
 use musshic::transport::Transport;
 
-const PROTOCOL: u32 = 1;
+const PROTOCOL: u32 = 2;
 const BARS: usize = 128;
 const TICK_MS: u64 = 100;
 
@@ -92,7 +92,7 @@ fn serve() -> Result<()> {
         // stdin closed: drop the sender so the main loop exits.
     });
 
-    let mut spectrum = Spectrum::new(BARS);
+    let mut spectrum = StereoSpectrum::new(BARS);
     let mut current_path: Option<String> = None;
     let mut quit = false;
 
@@ -110,7 +110,7 @@ fn serve() -> Result<()> {
                     player.load(decoder, seek);
                     player.pause(false);
                     current_path = Some(path.to_string());
-                    spectrum = Spectrum::new(BARS);
+                    spectrum = StereoSpectrum::new(BARS);
                     emit(json!({"ev":"state","paused":false,"active":true}));
                 }
                 "seek" => {
@@ -119,7 +119,7 @@ fn serve() -> Result<()> {
                         let decoder = Transport::local_decoder_command(path, position);
                         player.load(decoder, position);
                         player.pause(false);
-                        spectrum = Spectrum::new(BARS);
+                        spectrum = StereoSpectrum::new(BARS);
                         emit(json!({"ev":"state","paused":false,"active":true}));
                     }
                 }
@@ -161,22 +161,20 @@ fn serve() -> Result<()> {
         let active = player.is_active();
         if active {
             let samples = player.monitor_snapshot();
-            spectrum.update(&samples);
+            spectrum.update(&samples.left, &samples.right);
         } else {
             spectrum.decay();
         }
         spectrum.decay_peaks();
 
-        let bars: Vec<f32> = spectrum
-            .bars()
-            .iter()
-            .map(|level| (level * 1000.0).round() / 1000.0)
-            .collect();
-        let peaks: Vec<f32> = spectrum
-            .peaks()
-            .iter()
-            .map(|level| (level * 1000.0).round() / 1000.0)
-            .collect();
+        let round = |values: &[f32]| -> Vec<f32> {
+            values
+                .iter()
+                .map(|level| (level * 1000.0).round() / 1000.0)
+                .collect()
+        };
+        let bars = spectrum.bars();
+        let peaks = spectrum.peaks();
 
         emit(json!({
             "ev": "pos",
@@ -184,8 +182,10 @@ fn serve() -> Result<()> {
         }));
         emit(json!({
             "ev": "spectrum",
-            "bars": bars,
-            "peaks": peaks,
+            "bars_l": round(&bars.left),
+            "bars_r": round(&bars.right),
+            "peaks_l": round(&peaks.left),
+            "peaks_r": round(&peaks.right),
         }));
         emit(json!({
             "ev": "state",

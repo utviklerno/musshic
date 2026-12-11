@@ -21,7 +21,7 @@ use crate::player::{Player, PlayerEvent};
 use crate::playlist;
 use crate::remote::{self, CompatState, RemoteCompat, RemoteSession};
 use crate::search::{self, SearchIndex};
-use crate::spectrum::{PeakStyle, Spectrum};
+use crate::spectrum::{Bands, PeakStyle, StereoSpectrum};
 use crate::theme::{self, Theme};
 use crate::transport::{Entry, PathKind, Transport};
 
@@ -172,14 +172,14 @@ impl Output {
         }
     }
 
-    fn local_snapshot(&self) -> Vec<f32> {
+    fn local_snapshot(&self) -> Bands {
         match self {
             Output::Local(player) => player.monitor_snapshot(),
-            Output::Remote(_) => Vec::new(),
+            Output::Remote(_) => Bands::default(),
         }
     }
 
-    fn remote_bars(&self) -> Option<(Vec<f32>, Vec<f32>)> {
+    fn remote_bars(&self) -> Option<(Bands, Bands)> {
         match self {
             Output::Remote(session) => Some((session.bars(), session.peaks())),
             Output::Local(_) => None,
@@ -381,8 +381,8 @@ struct App {
     remote_tx: mpsc::Sender<Result<remote::Activation, String>>,
     remote_rx: mpsc::Receiver<Result<remote::Activation, String>>,
     pending_switch: Option<Option<usize>>,
-    remote_levels: Vec<f32>,
-    remote_peaks: Vec<f32>,
+    remote_levels: Bands,
+    remote_peaks: Bands,
     filter: Option<FilterView>,
     search_index: Option<SearchIndex>,
     search_root: String,
@@ -406,7 +406,7 @@ struct App {
     index_progress_tx: mpsc::Sender<usize>,
     index_progress_rx: mpsc::Receiver<usize>,
     spinner: u64,
-    spectrum: Spectrum,
+    spectrum: StereoSpectrum,
     peak_style: PeakStyle,
     visualizer: bool,
     volume: f32,
@@ -864,8 +864,8 @@ impl App {
             remote_tx,
             remote_rx,
             pending_switch: None,
-            remote_levels: Vec::new(),
-            remote_peaks: Vec::new(),
+            remote_levels: Bands::default(),
+            remote_peaks: Bands::default(),
             filter: None,
             search_index: None,
             search_root: String::new(),
@@ -889,7 +889,7 @@ impl App {
             index_progress_tx,
             index_progress_rx,
             spinner: 0,
-            spectrum: Spectrum::new(64),
+            spectrum: StereoSpectrum::new(64),
             peak_style,
             visualizer,
             volume,
@@ -1021,8 +1021,8 @@ impl App {
                         .map(|output| output.position_secs())
                         .unwrap_or(0.0);
                     self.output = Some(Output::Remote(activation.session));
-                    self.remote_levels.clear();
-                    self.remote_peaks.clear();
+                    self.remote_levels = Bands::default();
+                    self.remote_peaks = Bands::default();
                     self.set_status(format!(
                         "remote playback on {}",
                         self.transport.label
@@ -1044,7 +1044,7 @@ impl App {
 
         let mut events = Vec::new();
         let mut device_error = None;
-        let mut snapshot = Vec::new();
+        let mut snapshot = Bands::default();
         let mut remote_source = None;
         let mut active = false;
         let mut remote_output = false;
@@ -1073,10 +1073,10 @@ impl App {
             self.remote_levels = bars;
             self.remote_peaks = peaks;
         } else if remote_output {
-            self.remote_levels.clear();
-            self.remote_peaks.clear();
+            self.remote_levels = Bands::default();
+            self.remote_peaks = Bands::default();
         } else if active {
-            self.spectrum.update(&snapshot);
+            self.spectrum.update(&snapshot.left, &snapshot.right);
             self.spectrum.decay_peaks();
         } else {
             self.spectrum.decay();
@@ -2371,8 +2371,8 @@ impl App {
         self.current = Some(index);
         self.status = None;
         self.spectrum.reset();
-        self.remote_levels.clear();
-        self.remote_peaks.clear();
+        self.remote_levels = Bands::default();
+        self.remote_peaks = Bands::default();
         if !self.durations.contains_key(&self.duration_key(&track.path)) {
             self.request_durations(vec![track.path.clone()]);
         }
@@ -3241,8 +3241,8 @@ impl App {
         match Player::new(self.volume) {
             Ok(player) => {
                 self.output = Some(Output::Local(player));
-                self.remote_levels.clear();
-                self.remote_peaks.clear();
+                self.remote_levels = Bands::default();
+                self.remote_peaks = Bands::default();
                 if let Some(index) = index {
                     if index < self.queue.len() {
                         self.play_index(index, position);
@@ -4398,23 +4398,31 @@ impl App {
             return;
         }
 
-        let bars = inner.width as usize;
+        // Left and right get half the width each, with a divider column in
+        // between. Very narrow terminals fall back to the left channel only.
+        let width = inner.width as usize;
+        let stereo = width >= 4;
+        let channel_bars = if stereo { (width - 1) / 2 } else { width };
+        let right_bars = if stereo { channel_bars } else { 0 };
         let remote = self
             .output
             .as_ref()
             .map(|output| output.is_remote())
             .unwrap_or(false);
-        let (levels, peaks) = if remote && !self.remote_levels.is_empty() {
+        let (levels, peaks) = if remote && !self.remote_levels.left.is_empty() {
             (
-                remote::resample(&self.remote_levels, bars),
-                remote::resample(&self.remote_peaks, bars),
+                Bands {
+                    left: remote::resample(&self.remote_levels.left, channel_bars),
+                    right: remote::resample(&self.remote_levels.right, right_bars),
+                },
+                Bands {
+                    left: remote::resample(&self.remote_peaks.left, channel_bars),
+                    right: remote::resample(&self.remote_peaks.right, right_bars),
+                },
             )
         } else {
-            self.spectrum.resize(bars);
-            (
-                self.spectrum.bars().to_vec(),
-                self.spectrum.peaks().to_vec(),
-            )
+            self.spectrum.resize(channel_bars);
+            (self.spectrum.bars(), self.spectrum.peaks())
         };
         let height = inner.height as f32;
         let eighth_cells = inner.height as u32 * 8;
@@ -4423,39 +4431,62 @@ impl App {
         // Unicode block elements: 1/8 → 8/8 of a cell.
         const EIGHTHS: [&str; 8] = ["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"];
 
-        for x in 0..bars {
-            let level = levels[x].clamp(0.0, 1.0);
-            let filled = ((level * height * 8.0).round() as u32).min(eighth_cells);
-            if filled > 0 {
-                let full = filled / 8;
-                let remainder = filled % 8;
-                for row in 0..full {
-                    let y = inner.bottom() - 1 - row as u16;
-                    let t = (row as f32 + 1.0) / height;
-                    buffer[(inner.x + x as u16, y)]
-                        .set_symbol("█")
-                        .set_fg(spectrum_color(t));
-                }
-                if remainder > 0 {
-                    let row = full as u16;
-                    if row < inner.height {
-                        let y = inner.bottom() - 1 - row;
-                        let t = (filled as f32 / 8.0) / height;
-                        buffer[(inner.x + x as u16, y)]
-                            .set_symbol(EIGHTHS[(remainder - 1) as usize])
-                            .set_fg(spectrum_color(t));
+        let channels = [
+            (inner.x, channel_bars, levels.left.as_slice(), peaks.left.as_slice()),
+            (
+                inner.x + channel_bars as u16 + 1,
+                right_bars,
+                levels.right.as_slice(),
+                peaks.right.as_slice(),
+            ),
+        ];
+        for (x0, count, levels, peaks) in channels {
+            for index in 0..count {
+                let x = x0 + index as u16;
+                let level = levels[index].clamp(0.0, 1.0);
+                let filled = ((level * height * 8.0).round() as u32).min(eighth_cells);
+                if filled > 0 {
+                    let full = filled / 8;
+                    let remainder = filled % 8;
+                    for row in 0..full {
+                        let y = inner.bottom() - 1 - row as u16;
+                        let t = (row as f32 + 1.0) / height;
+                        buffer[(x, y)].set_symbol("█").set_fg(spectrum_color(t));
+                    }
+                    if remainder > 0 {
+                        let row = full as u16;
+                        if row < inner.height {
+                            let y = inner.bottom() - 1 - row;
+                            let t = (filled as f32 / 8.0) / height;
+                            buffer[(x, y)]
+                                .set_symbol(EIGHTHS[(remainder - 1) as usize])
+                                .set_fg(spectrum_color(t));
+                        }
                     }
                 }
-            }
 
-            draw_peak_marker(
-                buffer,
-                inner.x + x as u16,
-                inner,
-                level,
-                peaks[x],
-                self.peak_style,
-            );
+                draw_peak_marker(buffer, x, inner, level, peaks[index], self.peak_style);
+            }
+        }
+
+        if stereo {
+            let x = inner.x + channel_bars as u16;
+            for y in inner.y..inner.bottom() {
+                buffer[(x, y)].set_symbol("│").set_fg(self.theme.dim);
+            }
+        }
+
+        // Channel letters, only where the bars have not drawn over the cell.
+        if inner.height > 0 {
+            let label = |buffer: &mut ratatui::buffer::Buffer, x: u16, text: &str| {
+                if buffer[(x, inner.y)].symbol() == " " {
+                    buffer[(x, inner.y)].set_symbol(text).set_fg(self.theme.dim);
+                }
+            };
+            label(buffer, inner.x, "L");
+            if stereo {
+                label(buffer, inner.x + channel_bars as u16 + 1, "R");
+            }
         }
     }
 

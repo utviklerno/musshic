@@ -166,6 +166,67 @@ impl Spectrum {
     }
 }
 
+/// Left/right channel values, used for the stereo visualizer.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Bands {
+    pub left: Vec<f32>,
+    pub right: Vec<f32>,
+}
+
+/// Two `Spectrum`s driven by the left and right channels of the same audio.
+pub struct StereoSpectrum {
+    left: Spectrum,
+    right: Spectrum,
+}
+
+impl StereoSpectrum {
+    pub fn new(bars: usize) -> Self {
+        Self {
+            left: Spectrum::new(bars),
+            right: Spectrum::new(bars),
+        }
+    }
+
+    pub fn resize(&mut self, bars: usize) {
+        self.left.resize(bars);
+        self.right.resize(bars);
+    }
+
+    pub fn reset(&mut self) {
+        self.left.reset();
+        self.right.reset();
+    }
+
+    pub fn update(&mut self, left: &[f32], right: &[f32]) {
+        self.left.update(left);
+        self.right.update(right);
+    }
+
+    pub fn decay(&mut self) {
+        self.left.decay();
+        self.right.decay();
+    }
+
+    pub fn decay_peaks(&mut self) {
+        self.left.decay_peaks();
+        self.right.decay_peaks();
+    }
+
+    pub fn bars(&self) -> Bands {
+        Bands {
+            left: self.left.bars().to_vec(),
+            right: self.right.bars().to_vec(),
+        }
+    }
+
+    pub fn peaks(&self) -> Bands {
+        Bands {
+            left: self.left.peaks().to_vec(),
+            right: self.right.peaks().to_vec(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PeakStyle {
     /// Unicode 16 quarter-height stems (U+1CE49–U+1CE4C): crisp, but missing
@@ -220,6 +281,29 @@ mod tests {
         assert_eq!(PeakStyle::resolve("auto", false), PeakStyle::Blocks);
         assert_eq!(PeakStyle::resolve("nonsense", false), PeakStyle::Blocks);
         assert_eq!(PeakStyle::resolve("", true), PeakStyle::Legacy);
+    }
+
+    #[test]
+    fn stereo_channels_are_analyzed_separately() {
+        let mut spectrum = StereoSpectrum::new(48);
+        let mut phase = 0.0f32;
+        let right = vec![0.0; FFT_SIZE];
+        for _ in 0..30 {
+            let left: Vec<f32> = (0..FFT_SIZE)
+                .map(|_| {
+                    phase += 0.04;
+                    (phase.sin() * 0.9).to_owned()
+                })
+                .collect();
+            spectrum.update(&left, &right);
+            spectrum.decay_peaks();
+        }
+
+        let bars = spectrum.bars();
+        let left_max = bars.left.iter().cloned().fold(0.0f32, f32::max);
+        let right_max = bars.right.iter().cloned().fold(0.0f32, f32::max);
+        assert!(left_max > 0.3, "left channel is silent: {left_max}");
+        assert!(right_max < 0.01, "right channel leaked: {right_max}");
     }
 
     #[test]
