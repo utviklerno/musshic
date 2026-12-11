@@ -334,6 +334,27 @@ remove_path_entries() {
     fi
 }
 
+warn_other_installs() {
+    local dir
+    local others=()
+    local dirs
+    IFS=':' read -r -a dirs <<<"${OTHER_BIN_DIRS:-/opt/homebrew/bin:/usr/local/bin:/home/linuxbrew/.linuxbrew/bin}"
+    for dir in "${dirs[@]}"; do
+        [ -n "$dir" ] || continue
+        [ "$dir" = "$BIN_DIR" ] && continue
+        if [ -e "$dir/musshic" ] || [ -L "$dir/musshic" ]; then
+            others+=("$dir/musshic")
+        fi
+    done
+    if [ "${#others[@]}" -eq 0 ]; then
+        return 0
+    fi
+    echo
+    echo "Another musshic install is still present:"
+    printf '  %s\n' "${others[@]}"
+    echo "  If that is a Homebrew install, remove it with: brew uninstall musshic"
+}
+
 remove_data() {
     local path answer
     local paths=()
@@ -429,6 +450,7 @@ if [ "$ACTION" = "uninstall" ]; then
     if [ "$REMOVED" -gt 0 ] && [ -d "$BIN_DIR" ] && [ -z "$(ls -A "$BIN_DIR" 2>/dev/null)" ]; then
         rmdir "$BIN_DIR" 2>/dev/null || true
     fi
+    warn_other_installs
     echo "    remote SSH hosts keep their own ~/.musshic and musshic-remote"
     exit 0
 fi

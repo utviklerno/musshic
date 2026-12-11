@@ -161,6 +161,11 @@ and resources). Add `--yes` to skip the confirmation and `--force` to remove a
 binary that does not identify itself as musshic. Without `--purge`, settings,
 cache and this machine's `~/.musshic` are kept.
 
+This only removes the copy that `install.sh` installed. If musshic was also
+installed with Homebrew, remove that copy too (`brew uninstall musshic`); the
+uninstaller warns when it finds another install on `PATH`'s usual locations.
+Quit any running player first — uninstalling does not stop it.
+
 ### Remote hosts
 
 Remote data lives on the SSH host, not on this machine, so a client uninstall
