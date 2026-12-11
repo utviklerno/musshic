@@ -48,6 +48,9 @@ Notes:
 - The macOS build produces a macOS `musshic-remote`. That binary cannot be
   uploaded to a Linux SSH host; macOS users doing `--remote` still need
   `MUSSHIC_REMOTE_HELPER` pointing at a Linux helper, as the README explains.
+- The formula defines `zap` (local config, cache and `~/.musshic`), so
+  `brew uninstall --zap musshic` cleans up client data. Keep that list in sync
+  with the paths removed by `install.sh --uninstall --purge`.
 - Getting into Homebrew core needs notability (substantial user base). A tap is
   the normal route for a new app.
 

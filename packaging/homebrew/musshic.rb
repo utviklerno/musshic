@@ -24,6 +24,14 @@ class Musshic < Formula
     system "cargo", "install", *std_cargo_args
   end
 
+  def zap
+    # Local client data only: config, cache and this machine's ~/.musshic.
+    # Remote SSH hosts are not touched; remove their ~/.musshic separately.
+    rm_r "#{Dir.home}/.config/musshic", force: true
+    rm_r "#{Dir.home}/.cache/musshic", force: true
+    rm_r "#{Dir.home}/.musshic", force: true
+  end
+
   def caveats
     <<~EOS
       Local playback uses ffmpeg, which is installed as a dependency.

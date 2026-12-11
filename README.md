@@ -129,6 +129,49 @@ musshic selftest /path/to/track.flac     # probe + decode + spectrum
 `selftest` exits non-zero when `ffmpeg`/`ffprobe` are missing on a local host
 (they are not needed on the workstation when the connected host decodes).
 
+## Uninstall
+
+### Homebrew
+
+```bash
+brew uninstall musshic          # binaries only
+brew uninstall --zap musshic    # also remove local settings, cache and ~/.musshic
+brew untap utviklerno/musshic   # optional: drop the tap
+```
+
+`--zap` removes `~/.config/musshic`, `~/.cache/musshic` and `~/.musshic` for
+the current user. It never touches SSH hosts.
+
+### Installer
+
+The installer can remove what it installed. It refuses to delete symlinks
+(such as the ones Homebrew creates) and checks that the binary is really
+musshic before removing it:
+
+```bash
+sudo ./install.sh --uninstall                  # binaries and PATH entries, keep data
+sudo ./install.sh --uninstall --purge          # also remove local config, cache and ~/.musshic
+./install.sh --uninstall --prefix /opt/musshic
+sudo ./install.sh --uninstall --purge --yes    # no confirmation prompt
+```
+
+`--purge` removes `~/.config/musshic` (hosts, themes), `~/.cache/musshic`
+(durations, search cache) and `~/.musshic` (this machine's likes, playlists
+and resources). Add `--yes` to skip the confirmation and `--force` to remove a
+binary that does not identify itself as musshic. Without `--purge`, settings,
+cache and this machine's `~/.musshic` are kept.
+
+### Remote hosts
+
+Remote data lives on the SSH host, not on this machine, so a client uninstall
+does not touch it. Remove it per host when you want it gone:
+
+```bash
+ssh MyServer 'rm -rf ~/.musshic'
+```
+
+`~/.musshic` on a host holds its likes, playlists and uploaded helper.
+
 ## Build from source
 
 ```bash
