@@ -166,9 +166,61 @@ impl Spectrum {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PeakStyle {
+    /// Unicode 16 quarter-height stems (U+1CE49–U+1CE4C): crisp, but missing
+    /// from most terminal fonts, where they render as replacement boxes.
+    Legacy,
+    /// Upper-eighth block (U+2594) from Block Elements, the same range the
+    /// bars already need.
+    Blocks,
+    /// No peak markers.
+    Off,
+}
+
+impl PeakStyle {
+    /// Resolve `auto`, `legacy`, `blocks` or `off`. `auto` keeps the stems
+    /// only when the terminal font is known to contain them.
+    pub fn resolve(preference: &str, legacy_available: bool) -> Self {
+        let auto = || {
+            if legacy_available {
+                Self::Legacy
+            } else {
+                Self::Blocks
+            }
+        };
+        match preference.trim().to_ascii_lowercase().as_str() {
+            "legacy" | "stems" | "dots" | "unicode" => Self::Legacy,
+            "blocks" | "block" | "fallback" | "safe" => Self::Blocks,
+            "off" | "none" | "false" | "0" | "no" => Self::Off,
+            "auto" | "" => auto(),
+            _ => auto(),
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Legacy => "Legacy stems",
+            Self::Blocks => "Block caps",
+            Self::Off => "Off",
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resolves_peak_styles() {
+        assert_eq!(PeakStyle::resolve("legacy", false), PeakStyle::Legacy);
+        assert_eq!(PeakStyle::resolve("blocks", true), PeakStyle::Blocks);
+        assert_eq!(PeakStyle::resolve("off", true), PeakStyle::Off);
+        assert_eq!(PeakStyle::resolve(" AUTO ", true), PeakStyle::Legacy);
+        assert_eq!(PeakStyle::resolve("auto", false), PeakStyle::Blocks);
+        assert_eq!(PeakStyle::resolve("nonsense", false), PeakStyle::Blocks);
+        assert_eq!(PeakStyle::resolve("", true), PeakStyle::Legacy);
+    }
 
     #[test]
     fn loud_peak_holds_after_silence() {

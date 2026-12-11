@@ -405,6 +405,9 @@ fn cmd_config(host_arg: Option<String>, args: &[String]) -> Result<()> {
             match key.as_str() {
                 "theme" => cfg.ui.theme = value.clone(),
                 "visualizer" => cfg.ui.visualizer = value.clone(),
+                "spectrum_peaks" | "spectrum-peaks" => {
+                    cfg.ui.spectrum_peaks = value.clone()
+                }
                 "volume" => {
                     cfg.playback.volume = value
                         .parse::<f32>()
@@ -412,7 +415,7 @@ fn cmd_config(host_arg: Option<String>, args: &[String]) -> Result<()> {
                         .clamp(0.0, 1.5)
                 }
                 other => bail!(
-                    "unknown config key: {other} (theme, visualizer, volume); use `library` for resources"
+                    "unknown config key: {other} (theme, visualizer, spectrum_peaks, volume); use `library` for resources"
                 ),
             }
             transport.write_config(&cfg.to_toml()?)?;

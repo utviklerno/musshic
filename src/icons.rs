@@ -101,9 +101,9 @@ fn nerd_font_available() -> bool {
     installed_nerd_font()
 }
 
-/// Read the active terminal's font configuration. Returns `None` when the
-/// terminal or its config cannot be identified.
-fn configured_font_is_nerd() -> Option<bool> {
+/// Read the active terminal's configured font families. Returns `None` when
+/// the terminal or its config cannot be identified.
+fn configured_fonts() -> Option<Vec<String>> {
     let term = env::var("TERM").unwrap_or_default();
     let program = env::var("TERM_PROGRAM").unwrap_or_default();
     let names = if program.eq_ignore_ascii_case("ghostty") {
@@ -114,11 +114,11 @@ fn configured_font_is_nerd() -> Option<bool> {
     } else if term.contains("kitty") || program.eq_ignore_ascii_case("kitty") {
         config_file(&["kitty", "kitty.conf"])
             .and_then(|path| read_fonts(&path, "font_family"))
-    } else if program.eq_ignore_ascii_case("alacritty") {
+    } else if term.contains("alacritty") || program.eq_ignore_ascii_case("alacritty") {
         config_file(&["alacritty", "alacritty.toml"])
             .or_else(|| config_file(&["alacritty", "alacritty.yml"]))
             .and_then(|path| read_fonts(&path, "family"))
-    } else if program.eq_ignore_ascii_case("wezterm") {
+    } else if term.contains("wezterm") || program.eq_ignore_ascii_case("wezterm") {
         config_file(&["wezterm", "wezterm.lua"])
             .or_else(|| app_support_file("wezterm/wezterm.lua"))
             .and_then(|path| read_fonts(&path, "font"))
@@ -130,7 +130,27 @@ fn configured_font_is_nerd() -> Option<bool> {
     if names.is_empty() {
         return None;
     }
-    Some(names.iter().any(|name| is_nerd_font_name(name)))
+    Some(names)
+}
+
+fn configured_font_is_nerd() -> Option<bool> {
+    configured_fonts().map(|names| names.iter().any(|name| is_nerd_font_name(name)))
+}
+
+/// True when the active terminal font is known to contain the Unicode 16
+/// peak stems (U+1CE49–U+1CE4C). Adwaita Mono ships them; the common macOS
+/// terminal fonts do not, so they would render as replacement boxes.
+pub fn legacy_peak_glyphs_available() -> bool {
+    configured_fonts()
+        .map(|fonts| fonts_have_legacy_peak_glyphs(&fonts))
+        .unwrap_or(false)
+}
+
+fn fonts_have_legacy_peak_glyphs(fonts: &[String]) -> bool {
+    fonts.iter().any(|name| {
+        let lower = name.to_ascii_lowercase();
+        lower.contains("adwaita")
+    })
 }
 
 fn config_file(parts: &[&str]) -> Option<PathBuf> {
@@ -271,6 +291,15 @@ mod tests {
         assert!(is_nerd_font_name("Symbols Nerd Font Mono"));
         assert!(!is_nerd_font_name("Ubuntu Mono"));
         assert!(!is_nerd_font_name("DejaVu Sans"));
+    }
+
+    #[test]
+    fn detects_fonts_with_the_legacy_peak_stems() {
+        let adwaita = vec!["Adwaita Mono".to_string(), "monospace".to_string()];
+        assert!(fonts_have_legacy_peak_glyphs(&adwaita));
+        let jetbrains = vec!["JetBrains Mono".to_string()];
+        assert!(!fonts_have_legacy_peak_glyphs(&jetbrains));
+        assert!(!fonts_have_legacy_peak_glyphs(&[]));
     }
 
     #[test]

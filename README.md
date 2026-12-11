@@ -447,9 +447,7 @@ finishes. Stale batches are harmless.
 ## Spectrum
 
 - Bars use `▁▂▃▄▅▆▇█`, 1/8-cell vertical resolution.
-- Peak references use the narrow quarter-height glyphs
-  `U+1CE49`–`U+1CE4C` (¼, ½, ¾, full cell).
-- A peak marker is drawn **only when that band reaches 60 % or higher**.
+- Peak markers are drawn **only when that band reaches 60 % or higher**.
 - Above 60 %, the marker keeps the gradient colour of its own peak height for
   about one second, then fades.
 - The palette is fixed: green → yellow → orange → red. It is independent of the
@@ -459,8 +457,36 @@ finishes. Stale batches are harmless.
   peaks.
 - Locally and remotely (`--remote`) the same peak state is shown.
 
-Those U+1CE4x glyphs are new enough that some terminal fonts do not contain
-them. Adwaita Mono does; otherwise the terminal will fall back to another font.
+The spectrum never needs a Nerd Font. Bars and the fallback peaks use only
+Block Elements, which ordinary terminal fonts contain.
+
+Peak markers have two glyph styles, plus `off`:
+
+- `legacy` — thin quarter-height stems `U+1CE49`–`U+1CE4C`. These look best,
+  but they are Unicode 16 additions and most macOS terminal fonts do not have
+  them; a font without them draws replacement boxes (`?`).
+- `blocks` — `▔` (`U+2594`, upper one-eighth block) in the peak colour. Same
+  Block Elements range as the bars, so it renders everywhere.
+
+`auto` uses the stems only when the configured terminal font is Adwaita Mono
+(which contains them), and otherwise falls back to `blocks`. Choose explicitly
+if detection guesses wrong:
+
+```toml
+[ui]
+spectrum_peaks = "auto"   # or "blocks", "legacy", "off"
+```
+
+or from the command line:
+
+```bash
+musshic config set spectrum_peaks blocks
+```
+
+`MUSSHIC_SPECTRUM_PEAKS=auto|blocks|legacy|off` overrides the config, and the
+active mode is shown in the in-app help (`F10`). With `--remote` the UI is
+drawn on this machine, so a setting stored on the SSH host cannot describe this
+terminal; `auto` and `MUSSHIC_SPECTRUM_PEAKS` are what apply.
 
 ## Playback modes
 
@@ -593,6 +619,7 @@ path = "/mnt/slowstore3tb/Torrents/Music"
 theme = "omarchy"
 visualizer = "bars"
 icons = "auto"
+spectrum_peaks = "auto"
 
 [playback]
 volume = 0.8

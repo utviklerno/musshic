@@ -160,6 +160,9 @@ pub struct UiConfig {
     pub visualizer: String,
     #[serde(default = "default_icons")]
     pub icons: String,
+    /// Peak marker glyphs: `auto`, `legacy`, `blocks` or `off`.
+    #[serde(default = "default_spectrum_peaks")]
+    pub spectrum_peaks: String,
 }
 
 fn default_theme() -> String {
@@ -174,12 +177,17 @@ fn default_icons() -> String {
     "auto".into()
 }
 
+fn default_spectrum_peaks() -> String {
+    "auto".into()
+}
+
 impl Default for UiConfig {
     fn default() -> Self {
         Self {
             theme: default_theme(),
             visualizer: default_visualizer(),
             icons: default_icons(),
+            spectrum_peaks: default_spectrum_peaks(),
         }
     }
 }

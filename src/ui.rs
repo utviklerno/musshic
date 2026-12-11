@@ -1,5 +1,6 @@
 use anyhow::Result;
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, ModifierKeyCode};
+use ratatui::buffer::Buffer;
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -12,7 +13,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::config::{self, PlaybackConfig, ResourceConfig, ServerConfig, UiConfig};
-use crate::icons::Icons;
+use crate::icons::{legacy_peak_glyphs_available, Icons};
 use crate::library::{self, LibraryIndex};
 use crate::likes::{LikedAlbum, LikedSong, Likes};
 use crate::mpris::{MediaCommand, MediaControls, MediaSnapshot};
@@ -20,7 +21,7 @@ use crate::player::{Player, PlayerEvent};
 use crate::playlist;
 use crate::remote::{self, CompatState, RemoteCompat, RemoteSession};
 use crate::search::{self, SearchIndex};
-use crate::spectrum::Spectrum;
+use crate::spectrum::{PeakStyle, Spectrum};
 use crate::theme::Theme;
 use crate::transport::{Entry, PathKind, Transport};
 
@@ -344,6 +345,7 @@ struct App {
     index_progress_rx: mpsc::Receiver<usize>,
     spinner: u64,
     spectrum: Spectrum,
+    peak_style: PeakStyle,
     visualizer: bool,
     volume: f32,
     status: Option<Status>,
@@ -756,6 +758,16 @@ impl App {
             cfg.ui.icons.as_str()
         };
         let icons = Icons::detect(icon_preference);
+        // The spectrum is drawn by the client, so a remote host's config
+        // cannot describe the client terminal's font either.
+        let peak_preference = std::env::var("MUSSHIC_SPECTRUM_PEAKS").unwrap_or_else(|_| {
+            if transport.is_remote() {
+                "auto".to_string()
+            } else {
+                cfg.ui.spectrum_peaks.clone()
+            }
+        });
+        let peak_style = PeakStyle::resolve(&peak_preference, legacy_peak_glyphs_available());
         if let Some(output) = &output {
             output.set_volume(volume);
         }
@@ -816,6 +828,7 @@ impl App {
             index_progress_rx,
             spinner: 0,
             spectrum: Spectrum::new(64),
+            peak_style,
             visualizer,
             volume,
             status: None,
@@ -4288,8 +4301,6 @@ impl App {
 
         // Unicode block elements: 1/8 → 8/8 of a cell.
         const EIGHTHS: [&str; 8] = ["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"];
-        // Narrow quarter-height peak stems, 1/4 → 4/4 of a cell.
-        const PEAKS: [&str; 4] = ["\u{1CE49}", "\u{1CE4A}", "\u{1CE4B}", "\u{1CE4C}"];
 
         for x in 0..bars {
             let level = levels[x].clamp(0.0, 1.0);
@@ -4316,24 +4327,14 @@ impl App {
                 }
             }
 
-            // Peak reference: narrow quarter-height stems, only above 60 %.
-            let peak = peaks[x].clamp(0.0, 1.0);
-            if peak >= crate::spectrum::PEAK_THRESHOLD {
-                let peak_units = ((peak * height * 4.0).round() as u32)
-                    .min(inner.height as u32 * 4);
-                let filled_units = ((level * height * 4.0).round() as u32)
-                    .min(inner.height as u32 * 4);
-                if peak_units > filled_units {
-                    let cell = (peak_units - 1) / 4;
-                    let remainder = peak_units - cell * 4;
-                    if cell < inner.height as u32 {
-                        let y = inner.bottom() - 1 - cell as u16;
-                        buffer[(inner.x + x as u16, y)]
-                            .set_symbol(PEAKS[(remainder - 1) as usize])
-                            .set_fg(spectrum_color(peak));
-                    }
-                }
-            }
+            draw_peak_marker(
+                buffer,
+                inner.x + x as u16,
+                inner,
+                level,
+                peaks[x],
+                self.peak_style,
+            );
         }
     }
 
@@ -4843,6 +4844,7 @@ impl App {
                     Line::from(Span::styled("keys", Style::default().fg(self.theme.accent).add_modifier(Modifier::BOLD))),
                     Line::from(""),
                     Line::from(format!("icons            {}", self.icons.label())),
+                    Line::from(format!("peaks            {}", self.peak_style.label())),
                     Line::from(""),
                     Line::from("j / k, ↑ / ↓     move"),
                     Line::from("pgup / pgdn      move one page"),
@@ -5025,6 +5027,57 @@ fn render_hints(frame: &mut Frame, area: Rect, pairs: &[(&str, &str)]) {
         width += needed;
     }
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
+}
+
+// Narrow quarter-height peak stems, 1/4 → 4/4 of a cell.
+const PEAK_STEMS: [&str; 4] = ["\u{1CE49}", "\u{1CE4A}", "\u{1CE4B}", "\u{1CE4C}"];
+
+fn draw_peak_marker(
+    buffer: &mut Buffer,
+    x: u16,
+    area: Rect,
+    level: f32,
+    peak: f32,
+    style: PeakStyle,
+) {
+    let peak = peak.clamp(0.0, 1.0);
+    if peak < crate::spectrum::PEAK_THRESHOLD || area.height == 0 {
+        return;
+    }
+    let height = area.height as f32;
+    let level = level.clamp(0.0, 1.0);
+    match style {
+        PeakStyle::Off => {}
+        PeakStyle::Legacy => {
+            let peak_units = ((peak * height * 4.0).round() as u32).min(area.height as u32 * 4);
+            let filled_units = ((level * height * 4.0).round() as u32).min(area.height as u32 * 4);
+            if peak_units > filled_units {
+                let cell = (peak_units - 1) / 4;
+                let remainder = peak_units - cell * 4;
+                if cell < area.height as u32 {
+                    let y = area.bottom() - 1 - cell as u16;
+                    buffer[(x, y)]
+                        .set_symbol(PEAK_STEMS[(remainder - 1) as usize])
+                        .set_fg(spectrum_color(peak));
+                }
+            }
+        }
+        PeakStyle::Blocks => {
+            // U+2594 upper-eighth block: in the Block Elements range the bars
+            // already use, so any font has it.
+            let peak_units = ((peak * height * 8.0).round() as u32).min(area.height as u32 * 8);
+            let filled_units = ((level * height * 8.0).round() as u32).min(area.height as u32 * 8);
+            if peak_units > filled_units {
+                let cell = (peak_units - 1) / 8;
+                if cell < area.height as u32 {
+                    let y = area.bottom() - 1 - cell as u16;
+                    buffer[(x, y)]
+                        .set_symbol("\u{2594}")
+                        .set_fg(spectrum_color(peak));
+                }
+            }
+        }
+    }
 }
 
 fn spectrum_color(level: f32) -> ratatui::style::Color {
@@ -5365,7 +5418,9 @@ fn centered_rect(percent_x: u16, percent_y: u16, area: Rect) -> Rect {
 
 #[cfg(test)]
 mod tests {
-    use super::{clean_title, folder_cmp, name_spans, natural_cmp, PAREN_GREY};
+    use super::{clean_title, draw_peak_marker, folder_cmp, name_spans, natural_cmp, PeakStyle, PAREN_GREY};
+    use ratatui::buffer::Buffer;
+    use ratatui::layout::Rect;
     use ratatui::style::Style;
 
     #[test]
@@ -5419,5 +5474,32 @@ mod tests {
         assert_eq!(natural_cmp("01 Intro", "02 Song"), std::cmp::Ordering::Less);
         assert_eq!(natural_cmp("10 - Track.mp3", "09 - Track.mp3"), std::cmp::Ordering::Greater);
         assert_eq!(natural_cmp("b", "A"), std::cmp::Ordering::Greater);
+    }
+
+    fn peak_symbols(style: PeakStyle) -> Vec<String> {
+        let area = Rect::new(0, 0, 3, 10);
+        let mut buffer = Buffer::empty(area);
+        draw_peak_marker(&mut buffer, 1, area, 0.0, 1.0, style);
+        buffer
+            .content()
+            .iter()
+            .map(|cell| cell.symbol().to_string())
+            .filter(|symbol| symbol != " ")
+            .collect()
+    }
+
+    #[test]
+    fn block_peaks_use_only_block_elements() {
+        assert_eq!(peak_symbols(PeakStyle::Blocks), vec!["\u{2594}"]);
+    }
+
+    #[test]
+    fn legacy_peaks_use_the_unicode_stems() {
+        assert_eq!(peak_symbols(PeakStyle::Legacy), vec!["\u{1CE4C}"]);
+    }
+
+    #[test]
+    fn peaks_can_be_switched_off() {
+        assert!(peak_symbols(PeakStyle::Off).is_empty());
     }
 }
