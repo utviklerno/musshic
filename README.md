@@ -100,6 +100,20 @@ macOS and BSD `install` do not create missing parent directories.)
 Both binaries must live in the same directory: `musshic` uploads its sibling
 `musshic-remote` when remote play is first used.
 
+The installer does the build and install in one step, verifies the CPU
+architecture of both binaries, and adds the install directory to `PATH` if it is
+not already there:
+
+```bash
+./install.sh                  # build, then re-execute with sudo to install
+sudo ./install.sh             # build as $SUDO_USER, install system-wide
+./install.sh --prefix /opt/musshic
+./install.sh --no-build       # install existing target/release binaries
+```
+
+It installs to `/usr/local/bin` by default and warns when `ffmpeg`/`ffprobe`
+are missing; install those first with `brew install ffmpeg`.
+
 On macOS, install the media tools first and make sure the compiler toolchain is
 present:
 
