@@ -577,7 +577,7 @@ musshic config set theme dark         # built-in dark
 musshic config set theme light        # built-in light
 ```
 
-Resolution order: `~/.config/musshic/themes/<name>.toml`,
+Resolution order: `~/.config/musshic/themes/<name>.toml`, `.yaml` or `.yml`,
 `~/.config/omarchy/themes/<name>/colors.toml`, then
 `/usr/share/omarchy/themes/<name>/colors.toml`.
 
