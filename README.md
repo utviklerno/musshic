@@ -87,6 +87,21 @@ decoding work on that host.
 
 ## Install
 
+### Homebrew
+
+Homebrew 7 and later require trusting a third-party tap before loading its
+formulae:
+
+```bash
+brew trust utviklerno/musshic
+brew install utviklerno/musshic/musshic
+```
+
+`ffmpeg` is installed as a dependency. On Linux the formula also pulls in
+`alsa-lib`. Upgrade with `brew upgrade musshic`.
+
+### Installer
+
 The installer builds and installs in one step, verifies the CPU architecture of
 both binaries, and adds the install directory to `PATH` if it is not already
 there:
