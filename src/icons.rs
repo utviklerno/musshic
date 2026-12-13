@@ -46,10 +46,9 @@ impl Icons {
         if nerd {
             Self {
                 nerd,
-                // Standard Unicode hearts rather than Nerd Font private-use
-                // glyphs: they render in every terminal font, including the
-                // fallback used when detection guesses wrong.
-                heart: "\u{2665}",
+                // Font Awesome solid heart. U+2665 renders as an outline in
+                // some monospace fonts (UbuntuMono Nerd Font is one).
+                heart: "\u{f004}",
                 folder_cell: "\u{ea83}  ",
                 track_cell: "\u{f001}  ",
                 cell_width: 3,
@@ -63,7 +62,9 @@ impl Icons {
         } else {
             Self {
                 nerd,
-                heart: "\u{2665}",
+                // Solid heart in text presentation (VS15), without the
+                // colour-emoji fallback.
+                heart: "\u{2764}\u{fe0e}",
                 folder_cell: ">   ",
                 track_cell: "-   ",
                 cell_width: 4,
@@ -327,10 +328,9 @@ mod tests {
     }
 
     #[test]
-    fn hearts_are_standard_unicode_in_both_modes() {
-        for icons in [Icons::new(true), Icons::new(false)] {
-            assert_eq!(icons.heart, "\u{2665}");
-        }
+    fn hearts_are_solid_in_both_modes() {
+        assert_eq!(Icons::new(true).heart, "\u{f004}");
+        assert_eq!(Icons::new(false).heart, "\u{2764}\u{fe0e}");
         let icons = Icons::new(true);
         assert_eq!(icons.folder_cell.chars().next(), Some('\u{ea83}'));
         assert_eq!(icons.track_cell.chars().next(), Some('\u{f001}'));

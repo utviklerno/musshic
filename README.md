@@ -333,8 +333,7 @@ Home
 - Folder and album headers show a right-aligned count — `8 tracks` or
   `3 Folders` — whichever is the majority inside that list.
 - Track rows show the duration and favourite state at the far right: a solid
-  red `♥` when liked, and nothing when not liked. The heart is standard
-  Unicode, so it renders without a Nerd Font.
+  red heart when liked, and nothing when not liked.
 - `Enter` on a child folder drills in; `Enter` on a track plays it.
 - The playback order is the visible track list, in display order, starting at
   the selected track. Navigating elsewhere does not rewrite it.
@@ -366,7 +365,7 @@ workstations.
 - `Shift+R` on a folder/album → remove from Liked albums
 - `Insert` / `Shift+R` on a Home or liked-list row → no-op with a status message
 
-Liked entries show a solid red heart (`♥`); unliked rows show no heart.
+Liked entries show a solid red heart; unliked rows show no heart.
 Liked songs play in liked order, newest first.
 Liked albums open the album folder, with Back returning to the liked list.
 
@@ -685,9 +684,9 @@ volume = 0.8
 
 ## Icons
 
-Musshic uses Nerd Font glyphs for folders, tracks and playback state when it
-can find a Nerd Font; the solid `♥` favourite heart is standard Unicode and
-does not depend on one. Detection checks the configured
+Musshic uses Nerd Font glyphs for folders, tracks, playback state and the
+favourite heart when it can find a Nerd Font. Without one, the solid heart uses
+the text-presentation `❤` character. Detection checks the configured
 font of Ghostty, kitty, Alacritty, WezTerm and foot, then falls back to whether
 any Nerd Font is installed. The font search covers the usual Linux locations
 plus `~/Library/Fonts`, `/Library/Fonts` and `/System/Library/Fonts` on macOS.
