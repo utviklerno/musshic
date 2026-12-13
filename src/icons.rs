@@ -48,8 +48,11 @@ impl Icons {
         if nerd {
             Self {
                 nerd,
-                heart: "\u{f004}",
-                heart_off: "\u{f08a}",
+                // Standard Unicode hearts rather than Nerd Font private-use
+                // glyphs: they render in every terminal font, including the
+                // fallback used when detection guesses wrong.
+                heart: "\u{2665}",
+                heart_off: "\u{2661}",
                 folder_cell: "\u{ea83}  ",
                 track_cell: "\u{f001}  ",
                 cell_width: 3,
@@ -63,8 +66,8 @@ impl Icons {
         } else {
             Self {
                 nerd,
-                heart: "*",
-                heart_off: "*",
+                heart: "\u{2665}",
+                heart_off: "\u{2661}",
                 folder_cell: ">   ",
                 track_cell: "-   ",
                 cell_width: 4,
@@ -329,10 +332,12 @@ mod tests {
     }
 
     #[test]
-    fn nerd_icons_use_the_private_use_area() {
+    fn hearts_are_standard_unicode_in_both_modes() {
+        for icons in [Icons::new(true), Icons::new(false)] {
+            assert_eq!(icons.heart, "\u{2665}");
+            assert_eq!(icons.heart_off, "\u{2661}");
+        }
         let icons = Icons::new(true);
-        assert_eq!(icons.heart, "\u{f004}");
-        assert_eq!(icons.heart_off, "\u{f08a}");
         assert_eq!(icons.folder_cell.chars().next(), Some('\u{ea83}'));
         assert_eq!(icons.track_cell.chars().next(), Some('\u{f001}'));
     }

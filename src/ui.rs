@@ -4242,6 +4242,7 @@ impl App {
                 );
                 return;
             }
+            let row_width = area.width.saturating_sub(2) as usize;
             let items: Vec<ListItem> = filter
                 .songs
                 .iter()
@@ -4251,11 +4252,27 @@ impl App {
                         .current_track()
                         .map(|current| current.path == track.path)
                         .unwrap_or(false);
+                    let liked = self.likes.is_song_liked(&track.path);
+                    let heart = if liked {
+                        self.icons.heart
+                    } else {
+                        self.icons.heart_off
+                    };
                     let duration = self
                         .durations
                         .get(&self.duration_key(&track.path))
                         .map(|seconds| format_time(*seconds))
                         .unwrap_or_else(|| "--:--".into());
+                    let left_width = 1 + 4 + 2;
+                    let right_width = 11;
+                    let name = fit_name(
+                        &self.title(&track.title),
+                        row_width.saturating_sub(left_width + right_width + 1),
+                    );
+                    let used = left_width + name.chars().count();
+                    let gap = row_width
+                        .saturating_sub(used + right_width)
+                        .max(1);
                     let mut spans = vec![
                         Span::raw(" "),
                         Span::styled(
@@ -4268,18 +4285,24 @@ impl App {
                         ),
                     ];
                     spans.extend(name_spans(
-                        self.title(&track.title),
+                        name,
                         Style::default().fg(if playing {
                             TRACK_PLAYING
                         } else {
                             TRACK_TEXT
                         }),
                     ));
+                    spans.push(Span::raw(" ".repeat(gap)));
                     spans.push(Span::styled(
-                        format!("  {duration}"),
+                        format!("{duration:>7}"),
                         Style::default().fg(self.theme.dim),
                     ));
                     spans.push(Span::raw(" "));
+                    spans.push(Span::styled(
+                        heart,
+                        Style::default().fg(self.heart_color(liked)),
+                    ));
+                    spans.push(Span::raw("  "));
                     ListItem::new(Line::from(spans))
                 })
                 .collect();
