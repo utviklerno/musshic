@@ -12,10 +12,8 @@ use std::process::Command;
 #[derive(Debug, Clone, Copy)]
 pub struct Icons {
     pub nerd: bool,
-    /// Filled heart used for favourites.
+    /// Solid heart shown only on favourite rows.
     pub heart: &'static str,
-    /// Outlined heart used when a row is not a favourite.
-    pub heart_off: &'static str,
     /// Icon followed by spacing, for folder rows. Nerd Font glyphs often draw
     /// wider than their advance, so the cell includes spare blank columns.
     pub folder_cell: &'static str,
@@ -52,7 +50,6 @@ impl Icons {
                 // glyphs: they render in every terminal font, including the
                 // fallback used when detection guesses wrong.
                 heart: "\u{2665}",
-                heart_off: "\u{2661}",
                 folder_cell: "\u{ea83}  ",
                 track_cell: "\u{f001}  ",
                 cell_width: 3,
@@ -67,7 +64,6 @@ impl Icons {
             Self {
                 nerd,
                 heart: "\u{2665}",
-                heart_off: "\u{2661}",
                 folder_cell: ">   ",
                 track_cell: "-   ",
                 cell_width: 4,
@@ -310,7 +306,6 @@ mod tests {
         let icons = Icons::new(false);
         for cell in [
             icons.heart,
-            icons.heart_off,
             icons.folder_cell,
             icons.track_cell,
             icons.play,
@@ -335,7 +330,6 @@ mod tests {
     fn hearts_are_standard_unicode_in_both_modes() {
         for icons in [Icons::new(true), Icons::new(false)] {
             assert_eq!(icons.heart, "\u{2665}");
-            assert_eq!(icons.heart_off, "\u{2661}");
         }
         let icons = Icons::new(true);
         assert_eq!(icons.folder_cell.chars().next(), Some('\u{ea83}'));

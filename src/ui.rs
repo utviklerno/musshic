@@ -4107,11 +4107,7 @@ impl App {
                         let gap = row_width
                             .saturating_sub(used + right_width)
                             .max(1);
-                        let heart = if liked {
-                            self.icons.heart
-                        } else {
-                            self.icons.heart_off
-                        };
+                        let heart = if liked { self.icons.heart } else { " " };
                         let mut spans = vec![
                             Span::raw(" "),
                             Span::styled(
@@ -4137,11 +4133,7 @@ impl App {
                         .get(&self.duration_key(&entry.path))
                         .map(|seconds| format_time(*seconds))
                         .unwrap_or_else(|| "--:--".into());
-                    let heart_glyph = if liked {
-                        self.icons.heart
-                    } else {
-                        self.icons.heart_off
-                    };
+                    let heart_glyph = if liked { self.icons.heart } else { " " };
                     let left_width = 1 + self.icons.cell_width;
                     // duration + one space + heart + two blank cells to clear
                     // the heart glyph's right-side overhang.
@@ -4253,11 +4245,7 @@ impl App {
                         .map(|current| current.path == track.path)
                         .unwrap_or(false);
                     let liked = self.likes.is_song_liked(&track.path);
-                    let heart = if liked {
-                        self.icons.heart
-                    } else {
-                        self.icons.heart_off
-                    };
+                    let heart = if liked { self.icons.heart } else { " " };
                     let duration = self
                         .durations
                         .get(&self.duration_key(&track.path))
@@ -4369,11 +4357,7 @@ impl App {
                 let gap = row_width
                     .saturating_sub(used + right_width)
                     .max(1);
-                let heart = if liked {
-                    self.icons.heart
-                } else {
-                    self.icons.heart_off
-                };
+                let heart = if liked { self.icons.heart } else { " " };
                 let mut spans = vec![
                     Span::raw(" "),
                     Span::styled(
@@ -5179,7 +5163,7 @@ fn level_artist(level: &FilterLevel) -> String {
 const HEADER_BG: ratatui::style::Color = ratatui::style::Color::Rgb(0x33, 0x33, 0x33);
 const TRACK_TEXT: ratatui::style::Color = ratatui::style::Color::Rgb(0xdd, 0xdd, 0xdd);
 const TRACK_PLAYING: ratatui::style::Color = ratatui::style::Color::White;
-const HEART_LIKED: ratatui::style::Color = ratatui::style::Color::Rgb(0x99, 0x22, 0x22);
+const HEART_LIKED: ratatui::style::Color = ratatui::style::Color::Rgb(0xE0, 0x30, 0x30);
 const HINT_KEY_BG: ratatui::style::Color = ratatui::style::Color::Rgb(0x33, 0x33, 0x33);
 const HINT_DESC_BG: ratatui::style::Color = ratatui::style::Color::Rgb(0x11, 0x11, 0x11);
 const HINT_FG: ratatui::style::Color = ratatui::style::Color::Rgb(0xee, 0xee, 0xee);
