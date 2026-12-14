@@ -5175,6 +5175,7 @@ fn hint_width(key: &str, description: &str) -> usize {
 }
 
 fn hint_spans(key: &str, description: &str, theme: &Theme) -> Vec<Span<'static>> {
+    let label_bg = crate::theme::blend(theme.accent, HINT_DESC_BG, 0.70);
     vec![
         Span::styled(
             format!(" {key} "),
@@ -5185,7 +5186,7 @@ fn hint_spans(key: &str, description: &str, theme: &Theme) -> Vec<Span<'static>>
         ),
         Span::styled(
             format!(" {description} "),
-            Style::default().bg(HINT_DESC_BG).fg(HINT_FG),
+            Style::default().bg(label_bg).fg(HINT_FG),
         ),
     ]
 }
