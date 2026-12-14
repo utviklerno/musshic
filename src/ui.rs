@@ -3837,6 +3837,7 @@ impl App {
                     ("←", "Skip 10 Seconds Left"),
                     ("→", "Skip 10 Seconds Right"),
                 ],
+                &self.theme,
             );
         } else if self.filter.is_some() {
             render_hints_with_quit(
@@ -3850,6 +3851,7 @@ impl App {
                     ("F9", "Detail"),
                     ("F10", "Help"),
                 ],
+                &self.theme,
             );
         } else {
             render_hints_with_quit(
@@ -3865,6 +3867,7 @@ impl App {
                     ("F9", "Detail"),
                     ("F10", "Help"),
                 ],
+                &self.theme,
             );
         }
     }
@@ -5164,7 +5167,6 @@ const HEADER_BG: ratatui::style::Color = ratatui::style::Color::Rgb(0x33, 0x33, 
 const TRACK_TEXT: ratatui::style::Color = ratatui::style::Color::Rgb(0xdd, 0xdd, 0xdd);
 const TRACK_PLAYING: ratatui::style::Color = ratatui::style::Color::White;
 const HEART_LIKED: ratatui::style::Color = ratatui::style::Color::Rgb(0xE0, 0x30, 0x30);
-const HINT_KEY_BG: ratatui::style::Color = ratatui::style::Color::Rgb(0x33, 0x33, 0x33);
 const HINT_DESC_BG: ratatui::style::Color = ratatui::style::Color::Rgb(0x11, 0x11, 0x11);
 const HINT_FG: ratatui::style::Color = ratatui::style::Color::Rgb(0xee, 0xee, 0xee);
 
@@ -5172,13 +5174,13 @@ fn hint_width(key: &str, description: &str) -> usize {
     key.chars().count() + description.chars().count() + 4
 }
 
-fn hint_spans(key: &str, description: &str) -> Vec<Span<'static>> {
+fn hint_spans(key: &str, description: &str, theme: &Theme) -> Vec<Span<'static>> {
     vec![
         Span::styled(
             format!(" {key} "),
             Style::default()
-                .bg(HINT_KEY_BG)
-                .fg(HINT_FG)
+                .bg(theme.accent)
+                .fg(theme.bg)
                 .add_modifier(Modifier::BOLD),
         ),
         Span::styled(
@@ -5188,7 +5190,12 @@ fn hint_spans(key: &str, description: &str) -> Vec<Span<'static>> {
     ]
 }
 
-fn render_hints_with_quit(frame: &mut Frame, area: Rect, pairs: &[(&str, &str)]) {
+fn render_hints_with_quit(
+    frame: &mut Frame,
+    area: Rect,
+    pairs: &[(&str, &str)],
+    theme: &Theme,
+) {
     let quit_width = hint_width("q", "Quit") + 1;
     if area.width as usize > quit_width + 10 {
         let chunks = Layout::default()
@@ -5198,16 +5205,16 @@ fn render_hints_with_quit(frame: &mut Frame, area: Rect, pairs: &[(&str, &str)])
                 Constraint::Length(quit_width as u16),
             ])
             .split(area);
-        render_hints(frame, chunks[0], pairs);
+        render_hints(frame, chunks[0], pairs, theme);
         let mut spans = vec![Span::raw(" ")];
-        spans.extend(hint_spans("q", "Quit"));
+        spans.extend(hint_spans("q", "Quit", theme));
         frame.render_widget(Paragraph::new(Line::from(spans)), chunks[1]);
     } else {
-        render_hints(frame, area, pairs);
+        render_hints(frame, area, pairs, theme);
     }
 }
 
-fn render_hints(frame: &mut Frame, area: Rect, pairs: &[(&str, &str)]) {
+fn render_hints(frame: &mut Frame, area: Rect, pairs: &[(&str, &str)], theme: &Theme) {
     let mut spans: Vec<Span<'static>> = Vec::new();
     let mut width = 0;
     for (index, (key, description)) in pairs.iter().enumerate() {
@@ -5219,7 +5226,7 @@ fn render_hints(frame: &mut Frame, area: Rect, pairs: &[(&str, &str)]) {
         if separator == 1 {
             spans.push(Span::raw(" "));
         }
-        spans.extend(hint_spans(key, description));
+        spans.extend(hint_spans(key, description, theme));
         width += needed;
     }
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
