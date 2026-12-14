@@ -217,6 +217,8 @@ fn same_theme(a: &str, b: &str) -> bool {
         "omarchy" | "system" => "auto".to_string(),
         "grayscale" | "gray" | "grey" => "greyscale".to_string(),
         "green" | "terminal green" => "terminal-green".to_string(),
+        "pink" | "super pink" | "superpink" | "hot-pink" => "super-pink".to_string(),
+        "lgbtq" | "lgbtq+" | "pride" | "rainbow" => "lgbt".to_string(),
         other => other.to_string(),
     };
     canonical(a) == canonical(b)
@@ -239,6 +241,16 @@ fn theme_choices() -> Vec<ThemeChoice> {
             label: "Terminal Green".into(),
             hint: "green on black".into(),
         },
+        ThemeChoice {
+            value: "super-pink".into(),
+            label: "Super Pink".into(),
+            hint: "hot pink everywhere".into(),
+        },
+        ThemeChoice {
+            value: "lgbt".into(),
+            label: "LGBTQ+".into(),
+            hint: "rainbow keys · pride palette".into(),
+        },
     ];
     for name in theme::custom_themes() {
         if matches!(
@@ -252,6 +264,16 @@ fn theme_choices() -> Vec<ThemeChoice> {
                 | "terminal-green"
                 | "terminal green"
                 | "green"
+                | "super-pink"
+                | "super pink"
+                | "superpink"
+                | "pink"
+                | "hot-pink"
+                | "lgbt"
+                | "lgbtq"
+                | "lgbtq+"
+                | "pride"
+                | "rainbow"
                 | "dark"
                 | "light"
         ) {
@@ -5071,7 +5093,7 @@ impl App {
                     Line::from("s / S            save current list / save as"),
                     Line::from("r                refresh listing / reindex filter"),
                     Line::from("v                toggle spectrum"),
-                    Line::from("t                theme picker (system, greyscale, green, custom)"),
+                    Line::from("t                theme picker (system, greyscale, green, pink, lgbt, custom)"),
                     Line::from("q                quit"),
                     Line::from(Span::styled(
                         "playlists and config live in ~/.musshic on the connected host",
@@ -5174,13 +5196,19 @@ fn hint_width(key: &str, description: &str) -> usize {
     key.chars().count() + description.chars().count() + 4
 }
 
-fn hint_spans(key: &str, description: &str, theme: &Theme) -> Vec<Span<'static>> {
-    let label_bg = crate::theme::blend(theme.accent, HINT_DESC_BG, 0.70);
+fn hint_spans(
+    key: &str,
+    description: &str,
+    theme: &Theme,
+    badge_index: usize,
+) -> Vec<Span<'static>> {
+    let key_bg = theme.badge_color(badge_index);
+    let label_bg = crate::theme::blend(key_bg, HINT_DESC_BG, 0.70);
     vec![
         Span::styled(
             format!(" {key} "),
             Style::default()
-                .bg(theme.accent)
+                .bg(key_bg)
                 .fg(theme.bg)
                 .add_modifier(Modifier::BOLD),
         ),
@@ -5208,7 +5236,7 @@ fn render_hints_with_quit(
             .split(area);
         render_hints(frame, chunks[0], pairs, theme);
         let mut spans = vec![Span::raw(" ")];
-        spans.extend(hint_spans("q", "Quit", theme));
+        spans.extend(hint_spans("q", "Quit", theme, pairs.len()));
         frame.render_widget(Paragraph::new(Line::from(spans)), chunks[1]);
     } else {
         render_hints(frame, area, pairs, theme);
@@ -5227,7 +5255,7 @@ fn render_hints(frame: &mut Frame, area: Rect, pairs: &[(&str, &str)], theme: &T
         if separator == 1 {
             spans.push(Span::raw(" "));
         }
-        spans.extend(hint_spans(key, description, theme));
+        spans.extend(hint_spans(key, description, theme, index));
         width += needed;
     }
     frame.render_widget(Paragraph::new(Line::from(spans)), area);

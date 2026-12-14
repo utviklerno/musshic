@@ -25,6 +25,22 @@ pub struct Theme {
     pub error: Color,
     pub warn: Color,
     pub good: Color,
+    pub rainbow: bool,
+}
+
+impl Theme {
+    /// Colour for a top help key badge. Rainbow themes cycle through pride
+    /// colours; every other theme uses its accent.
+    pub fn badge_color(&self, index: usize) -> Color {
+        if self.rainbow {
+            const RAINBOW: [&str; 6] = [
+                "#ff3b5c", "#ff8c1a", "#ffd23f", "#3ddc84", "#3aa0ff", "#b45cff",
+            ];
+            rgb(RAINBOW[index % RAINBOW.len()])
+        } else {
+            self.accent
+        }
+    }
 }
 
 impl Default for Theme {
@@ -47,6 +63,7 @@ fn builtin_greyscale(name: &str) -> Theme {
         error: rgb("#ffffff"),
         warn: rgb("#d4d4d4"),
         good: rgb("#a3a3a3"),
+        rainbow: false,
     }
 }
 
@@ -64,6 +81,7 @@ fn builtin_dark(name: &str) -> Theme {
         error: rgb("#f38ba8"),
         warn: rgb("#f9e2af"),
         good: rgb("#a6e3a1"),
+        rainbow: false,
     }
 }
 
@@ -81,6 +99,7 @@ fn builtin_light(name: &str) -> Theme {
         error: rgb("#d20f39"),
         warn: rgb("#df8e1d"),
         good: rgb("#40a02b"),
+        rainbow: false,
     }
 }
 
@@ -98,6 +117,43 @@ fn builtin_terminal_green(name: &str) -> Theme {
         error: rgb("#b4ffc4"),
         warn: rgb("#66ff88"),
         good: rgb("#33cc55"),
+        rainbow: false,
+    }
+}
+
+fn builtin_super_pink(name: &str) -> Theme {
+    Theme {
+        name: name.to_string(),
+        light: false,
+        bg: rgb("#1a0713"),
+        fg: rgb("#ffe3f1"),
+        dim: rgb("#c56d99"),
+        accent: rgb("#ff4fa3"),
+        selection: rgb("#4d1234"),
+        panel: rgb("#270a1b"),
+        border: rgb("#8a2a5c"),
+        error: rgb("#ff477e"),
+        warn: rgb("#ffb3d9"),
+        good: rgb("#ff8ac4"),
+        rainbow: false,
+    }
+}
+
+fn builtin_lgbt(name: &str) -> Theme {
+    Theme {
+        name: name.to_string(),
+        light: false,
+        bg: rgb("#120b1c"),
+        fg: rgb("#fff4fb"),
+        dim: rgb("#b596cf"),
+        accent: rgb("#ff5ccf"),
+        selection: rgb("#332056"),
+        panel: rgb("#1c1230"),
+        border: rgb("#6b46b8"),
+        error: rgb("#ff4d5e"),
+        warn: rgb("#ffd34e"),
+        good: rgb("#4be07a"),
+        rainbow: true,
     }
 }
 
@@ -198,6 +254,12 @@ impl Theme {
             "terminal-green" | "terminal green" | "green" => {
                 return builtin_terminal_green("Terminal Green")
             }
+            "super-pink" | "super pink" | "superpink" | "pink" | "hot-pink" => {
+                return builtin_super_pink("Super Pink")
+            }
+            "lgbt" | "lgbtq" | "lgbtq+" | "pride" | "rainbow" => {
+                return builtin_lgbt("LGBTQ+")
+            }
             "omarchy" | "auto" | "system" => {
                 if let Some(theme) = load_omarchy() {
                     return theme;
@@ -287,6 +349,7 @@ impl RawColors {
             error: red,
             warn: yellow,
             good: green,
+            rainbow: false,
         })
     }
 }
@@ -446,6 +509,19 @@ mod tests {
     }
 
     #[test]
+    fn pink_and_lgbt_themes_are_coloured() {
+        let pink = Theme::load("super-pink");
+        assert!(!pink.rainbow);
+        assert_ne!(pink.accent, pink.bg);
+
+        let lgbt = Theme::load("lgbt");
+        assert!(lgbt.rainbow);
+        assert_ne!(lgbt.badge_color(0), lgbt.badge_color(1));
+        assert_eq!(lgbt.badge_color(0), lgbt.badge_color(6));
+        assert_eq!(pink.badge_color(0), pink.accent);
+    }
+
+    #[test]
     fn loads_theme_files_from_toml_and_yaml() {
         let toml_text = r##"
             background = "#101010"
@@ -475,6 +551,8 @@ mod tests {
         assert_eq!(Theme::load("greyscale").name, "greyscale");
         assert_eq!(Theme::load("gray").name, "greyscale");
         assert_eq!(Theme::load("terminal-green").name, "Terminal Green");
+        assert_eq!(Theme::load("super-pink").name, "Super Pink");
+        assert_eq!(Theme::load("lgbt").name, "LGBTQ+");
         assert_eq!(Theme::load("dark").name, "dark");
         assert_eq!(Theme::load("light").name, "light");
     }

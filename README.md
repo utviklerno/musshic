@@ -558,6 +558,8 @@ Press `t` in the player for the theme picker:
 1. **System** — follow the active Omarchy theme; greyscale if Omarchy is absent
 2. **Greyscale** — built-in neutral monochrome palette
 3. **Terminal Green** — built-in green-on-black palette
+4. **Super Pink** — built-in hot-pink palette
+5. **LGBTQ+** — built-in pride palette with rainbow help key badges
 
 Number keys apply immediately; `Enter` applies the highlighted entry. Custom
 themes appear after the built-ins.
@@ -574,6 +576,8 @@ also work:
 
 ```bash
 musshic config set theme catppuccin   # Omarchy stock/user theme
+musshic config set theme super-pink   # built-in pink palette
+musshic config set theme lgbt         # built-in pride palette
 musshic config set theme dark         # built-in dark
 musshic config set theme light        # built-in light
 ```
@@ -773,7 +777,7 @@ the same directory.
 | `f` / `F` | filter (artist / album / last added) |
 | `P` | playlists |
 | `m` | menu (remote play, filter, resources, theme, playlists, help, quit) |
-| `t` | theme picker (system, greyscale, terminal green, custom) |
+| `t` | theme picker (system, greyscale, green, pink, lgbt, custom) |
 | `s` / `S` | save visible list / save as |
 | `r` | refresh current listing / reindex filter (bypasses cache) |
 | `v` | toggle spectrum |
