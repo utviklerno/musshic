@@ -3830,9 +3830,12 @@ impl App {
         self.page_step = layout[4].height.saturating_sub(2).max(1) as isize;
         self.draw_help(frame, layout[0]);
         self.draw_header(frame, layout[2]);
+        let list_width = layout[4].width;
+        let info_width = ((list_width as u32 * 3 / 10) + 10)
+            .min(list_width.saturating_sub(10) as u32) as u16;
         let columns = Layout::default()
             .direction(Direction::Horizontal)
-            .constraints([Constraint::Ratio(7, 10), Constraint::Ratio(3, 10)])
+            .constraints([Constraint::Min(1), Constraint::Length(info_width)])
             .split(layout[4]);
         if self.filter.is_some() {
             self.draw_filter(frame, columns[0]);
