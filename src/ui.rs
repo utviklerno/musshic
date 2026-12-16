@@ -3852,7 +3852,11 @@ impl App {
 
     fn heart_color(&self, liked: bool) -> ratatui::style::Color {
         if liked {
-            HEART_LIKED
+            if self.theme.is_green() {
+                self.theme.accent
+            } else {
+                HEART_LIKED
+            }
         } else {
             self.theme.dim
         }
