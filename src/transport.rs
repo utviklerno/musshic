@@ -45,6 +45,22 @@ pub struct TreeEntry {
     pub mtime: f64,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct TrackInfo {
+    pub path: String,
+    pub format: String,
+    pub codec: String,
+    pub duration: Option<f64>,
+    pub bit_rate: Option<u64>,
+    pub sample_rate: Option<u32>,
+    pub channels: Option<u32>,
+    pub channel_layout: String,
+    pub bit_depth: Option<u32>,
+    pub size: Option<u64>,
+    pub tags: Vec<(String, String)>,
+    pub has_cover: bool,
+}
+
 #[derive(Debug, Clone)]
 pub struct WalkedFile {
     pub path: String,
@@ -530,6 +546,37 @@ impl Transport {
             .with_context(|| format!("ffprobe returned no duration ({value:?})"))
     }
 
+    /// Read tags and technical details for the track info panel.
+    pub fn probe_track_info(&self, path: &str) -> Result<TrackInfo> {
+        let args = [
+            "-v",
+            "error",
+            "-show_format",
+            "-show_streams",
+            "-of",
+            "json",
+            path,
+        ];
+        let out = match &self.kind {
+            Kind::Local { .. } => Command::new("ffprobe")
+                .args(args)
+                .output()
+                .context("running ffprobe")?,
+            Kind::Ssh { target, .. } => {
+                let line = std::iter::once("ffprobe")
+                    .chain(args.iter().copied())
+                    .map(shell_quote)
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                remote_run(target, &line, None)?
+            }
+        };
+        let out = check(out, "ffprobe")?;
+        let value: serde_json::Value = serde_json::from_slice(&out.stdout)
+            .context("parsing ffprobe metadata")?;
+        Ok(parse_track_info(path, &value))
+    }
+
     /// Probe many durations at once. Remote hosts get one SSH call per chunk
     /// (and one ffprobe per file), instead of one round trip per track.
     pub fn probe_durations(&self, paths: &[String]) -> Result<HashMap<String, f64>> {
@@ -1009,6 +1056,63 @@ fn remote_run(target: &str, script: &str, input: Option<&[u8]>) -> Result<Output
     child.wait_with_output().context("waiting for ssh")
 }
 
+fn parse_track_info(path: &str, value: &serde_json::Value) -> TrackInfo {
+    let format = &value["format"];
+    let mut info = TrackInfo {
+        path: path.to_string(),
+        format: format["format_name"]
+            .as_str()
+            .unwrap_or("")
+            .split(',')
+            .next()
+            .unwrap_or("")
+            .to_ascii_uppercase(),
+        duration: format["duration"].as_str().and_then(|v| v.parse().ok()),
+        bit_rate: format["bit_rate"].as_str().and_then(|v| v.parse().ok()),
+        size: format["size"].as_str().and_then(|v| v.parse().ok()),
+        ..TrackInfo::default()
+    };
+    let mut tags: Vec<(String, String)> = Vec::new();
+    let mut push_tags = |tags_value: &serde_json::Value| {
+        if let Some(map) = tags_value.as_object() {
+            for (key, value) in map {
+                if let Some(text) = value.as_str() {
+                    if !text.is_empty() && !tags.iter().any(|(k, _)| k.eq_ignore_ascii_case(key)) {
+                        tags.push((key.to_string(), text.to_string()));
+                    }
+                }
+            }
+        }
+    };
+    push_tags(&format["tags"]);
+    if let Some(streams) = value["streams"].as_array() {
+        let audio = streams
+            .iter()
+            .find(|stream| stream["codec_type"].as_str() == Some("audio"));
+        if let Some(stream) = audio {
+            info.codec = stream["codec_name"].as_str().unwrap_or("").to_ascii_uppercase();
+            info.sample_rate = stream["sample_rate"].as_str().and_then(|v| v.parse().ok());
+            info.channels = stream["channels"].as_u64().map(|v| v as u32);
+            info.channel_layout = stream["channel_layout"].as_str().unwrap_or("").to_string();
+            info.bit_depth = stream["bits_per_raw_sample"]
+                .as_str()
+                .and_then(|v| v.parse().ok())
+                .or_else(|| stream["bits_per_sample"].as_u64().map(|v| v as u32))
+                .filter(|v| *v > 0);
+            if info.bit_rate.is_none() {
+                info.bit_rate = stream["bit_rate"].as_str().and_then(|v| v.parse().ok());
+            }
+            push_tags(&stream["tags"]);
+        }
+        info.has_cover = streams.iter().any(|stream| {
+            stream["codec_type"].as_str() == Some("video")
+                && stream["disposition"]["attached_pic"].as_u64() == Some(1)
+        });
+    }
+    info.tags = tags;
+    info
+}
+
 fn check(out: Output, what: &str) -> Result<Output> {
     if out.status.success() {
         return Ok(out);
@@ -1022,4 +1126,52 @@ fn check(out: Output, what: &str) -> Result<Output> {
         bail!("{what} failed ({})", out.status);
     }
     bail!("{what} failed ({}): {stdout}", out.status)
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn parses_track_info_from_ffprobe_json() {
+        let value = json!({
+            "format": {
+                "format_name": "flac",
+                "duration": "123.45",
+                "bit_rate": "900000",
+                "size": "13800000",
+                "tags": {"title": "Song", "ARTIST": "Band", "ALBUM": "Record", "DATE": "2005"}
+            },
+            "streams": [
+                {
+                    "codec_type": "audio",
+                    "codec_name": "flac",
+                    "sample_rate": "44100",
+                    "channels": 2,
+                    "channel_layout": "stereo",
+                    "bits_per_raw_sample": "16",
+                    "bit_rate": "800000",
+                    "tags": {"GENRE": "Rock"}
+                },
+                {
+                    "codec_type": "video",
+                    "codec_name": "mjpeg",
+                    "disposition": {"attached_pic": 1}
+                }
+            ]
+        });
+        let info = parse_track_info("/music/song.flac", &value);
+        assert_eq!(info.format, "FLAC");
+        assert_eq!(info.codec, "FLAC");
+        assert_eq!(info.duration, Some(123.45));
+        assert_eq!(info.sample_rate, Some(44100));
+        assert_eq!(info.channels, Some(2));
+        assert_eq!(info.bit_depth, Some(16));
+        assert_eq!(info.size, Some(13_800_000));
+        assert!(info.has_cover);
+        assert!(info.tags.iter().any(|(k, v)| k == "title" && v == "Song"));
+        assert!(info.tags.iter().any(|(k, v)| k == "GENRE" && v == "Rock"));
+    }
 }

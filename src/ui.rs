@@ -23,7 +23,7 @@ use crate::remote::{self, CompatState, RemoteCompat, RemoteSession};
 use crate::search::{self, SearchIndex};
 use crate::spectrum::{Bands, PeakStyle, StereoSpectrum};
 use crate::theme::{self, Theme};
-use crate::transport::{Entry, PathKind, Transport};
+use crate::transport::{Entry, PathKind, TrackInfo, Transport};
 
 type ListResult = (u64, String, Result<Vec<Entry>, String>);
 
@@ -453,6 +453,10 @@ struct App {
     duration_tx: mpsc::Sender<Vec<(String, Option<f64>)>>,
     duration_rx: mpsc::Receiver<Vec<(String, Option<f64>)>>,
     probing: HashSet<String>,
+    info_tx: mpsc::Sender<(String, Result<TrackInfo, String>)>,
+    info_rx: mpsc::Receiver<(String, Result<TrackInfo, String>)>,
+    info_cache: HashMap<String, Result<TrackInfo, String>>,
+    info_pending: Option<String>,
     last_device_error: Option<String>,
     shift_held: bool,
     shift_until: Option<Instant>,
@@ -857,6 +861,7 @@ impl App {
         }
         let (list_tx, list_rx) = mpsc::channel();
         let (duration_tx, duration_rx) = mpsc::channel();
+        let (info_tx, info_rx) = mpsc::channel();
         let (search_tx, search_rx) = mpsc::channel();
         let (search_progress_tx, search_progress_rx) = mpsc::channel();
         let (remote_tx, remote_rx) = mpsc::channel();
@@ -936,6 +941,10 @@ impl App {
             duration_tx,
             duration_rx,
             probing: HashSet::new(),
+            info_tx,
+            info_rx,
+            info_cache: HashMap::new(),
+            info_pending: None,
             last_device_error: None,
             shift_held: false,
             shift_until: None,
@@ -986,6 +995,11 @@ impl App {
                 }
             }
         }
+        while let Ok((path, result)) = self.info_rx.try_recv() {
+            self.info_cache.insert(path, result);
+            self.info_pending = None;
+        }
+        self.ensure_track_info();
         while let Ok(count) = self.search_progress_rx.try_recv() {
             self.search_progress = count;
         }
@@ -3808,7 +3822,6 @@ impl App {
                 Constraint::Min(5),
                 Constraint::Length(1),
                 Constraint::Length(1),
-                Constraint::Length(1),
                 Constraint::Length(spectrum_height),
                 Constraint::Length(1),
             ])
@@ -3817,15 +3830,19 @@ impl App {
         self.page_step = layout[4].height.saturating_sub(2).max(1) as isize;
         self.draw_help(frame, layout[0]);
         self.draw_header(frame, layout[2]);
+        let columns = Layout::default()
+            .direction(Direction::Horizontal)
+            .constraints([Constraint::Ratio(3, 4), Constraint::Ratio(1, 4)])
+            .split(layout[4]);
         if self.filter.is_some() {
-            self.draw_filter(frame, layout[4]);
+            self.draw_filter(frame, columns[0]);
         } else {
-            self.draw_browser(frame, layout[4]);
+            self.draw_browser(frame, columns[0]);
         }
+        self.draw_info_panel(frame, columns[1]);
         self.draw_now_playing(frame, layout[5]);
-        self.draw_progress(frame, layout[7]);
-        self.draw_spectrum(frame, layout[8]);
-        self.draw_footer(frame, layout[9]);
+        self.draw_spectrum(frame, layout[7]);
+        self.draw_footer(frame, layout[8]);
 
         self.draw_popup(frame, area);
     }
@@ -4516,6 +4533,222 @@ impl App {
                 draw_peak_marker(buffer, x, inner, level, peaks[index], self.peak_style);
             }
         }
+    }
+
+    fn info_path(&self) -> Option<String> {
+        if let Some(filter) = &self.filter {
+            if matches!(filter.level, FilterLevel::Tracks { .. }) {
+                if let Some(track) = filter.songs.get(filter.selected) {
+                    return Some(track.path.clone());
+                }
+            }
+        } else if let Some(entry) = self.browser.entries.get(self.browser.selected) {
+            if !entry.is_dir {
+                return Some(entry.path.clone());
+            }
+        }
+        self.current_track().map(|track| track.path.clone())
+    }
+
+    fn ensure_track_info(&mut self) {
+        if self.info_pending.is_some() {
+            return;
+        }
+        let Some(path) = self.info_path() else {
+            return;
+        };
+        if self.info_cache.contains_key(&path) {
+            return;
+        }
+        self.info_pending = Some(path.clone());
+        let tx = self.info_tx.clone();
+        let transport = self.transport.clone();
+        thread::spawn(move || {
+            let result = transport
+                .probe_track_info(&path)
+                .map_err(|err| format!("{err:#}"));
+            let _ = tx.send((path, result));
+        });
+    }
+
+    fn draw_info_panel(&self, frame: &mut Frame, area: Rect) {
+        let block = Block::default()
+            .borders(ratatui::widgets::Borders::ALL)
+            .border_style(Style::default().fg(self.theme.border))
+            .title(Span::styled(
+                " Track info ",
+                Style::default().fg(self.theme.accent),
+            ))
+            .style(Style::default().bg(self.theme.bg));
+        let inner = block.inner(area);
+        frame.render_widget(block, area);
+        if inner.width == 0 || inner.height == 0 {
+            return;
+        }
+        let chunks = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([Constraint::Min(1), Constraint::Length(1)])
+            .split(inner);
+        let lines = self.track_info_lines();
+        frame.render_widget(
+            Paragraph::new(lines).wrap(Wrap { trim: false }),
+            chunks[0],
+        );
+        self.draw_progress(frame, chunks[1]);
+    }
+
+    fn track_info_lines(&self) -> Vec<Line<'static>> {
+        let dim = Style::default().fg(self.theme.dim);
+        let fg = Style::default().fg(self.theme.fg);
+        let accent = Style::default()
+            .fg(self.theme.accent)
+            .add_modifier(Modifier::BOLD);
+        let Some(path) = self.info_path() else {
+            return vec![Line::from(Span::styled("No track selected", dim))];
+        };
+        let Some(result) = self.info_cache.get(&path) else {
+            return vec![Line::from(Span::styled("Loading track info…", dim))];
+        };
+        let info = match result {
+            Ok(info) => info,
+            Err(err) => {
+                let name = std::path::Path::new(&path)
+                    .file_name()
+                    .map(|name| name.to_string_lossy().to_string())
+                    .unwrap_or_else(|| path.clone());
+                return vec![
+                    Line::from(Span::styled(name, accent)),
+                    Line::from(Span::styled("No metadata", dim)),
+                    Line::from(Span::styled(err.clone(), dim)),
+                ];
+            }
+        };
+
+        let tag_value = |aliases: &[&str]| -> Option<String> {
+            info.tags.iter().find_map(|(key, value)| {
+                if aliases.iter().any(|alias| key.eq_ignore_ascii_case(alias))
+                    && !value.trim().is_empty()
+                {
+                    Some(value.clone())
+                } else {
+                    None
+                }
+            })
+        };
+        let fallback_title = std::path::Path::new(&info.path)
+            .file_stem()
+            .map(|stem| self.title(&stem.to_string_lossy()))
+            .unwrap_or_default();
+        let title = tag_value(&["title"]).unwrap_or(fallback_title);
+        let mut lines = vec![Line::from(Span::styled(title, accent))];
+        let mut used: HashSet<String> = HashSet::new();
+        used.insert("title".into());
+
+        let mut groups: Vec<(&str, Vec<&str>, usize)> = vec![
+            ("Artist", vec!["artist"], 0),
+            ("Album", vec!["album"], 1),
+            ("Album Artist", vec!["album_artist", "albumartist"], 2),
+            ("Date", vec!["date", "year"], 3),
+            ("Genre", vec!["genre"], 4),
+            ("Track", vec!["track", "tracknumber"], 5),
+            ("Disc", vec!["disc", "discnumber"], 6),
+        ];
+        let mut main_lines = Vec::new();
+        for (label, aliases, rank) in groups.drain(..) {
+            let _ = rank;
+            if let Some(value) = tag_value(&aliases) {
+                for alias in &aliases {
+                    used.insert(alias.to_ascii_lowercase());
+                }
+                main_lines.push(info_line(label.to_string(), value, dim, fg));
+            }
+        }
+        lines.extend(main_lines);
+
+        let mut format_parts = Vec::new();
+        if !info.format.is_empty() {
+            format_parts.push(info.format.clone());
+        }
+        if !info.codec.is_empty() && info.codec != info.format {
+            format_parts.push(format!("({})", info.codec));
+        }
+        if let Some(bits) = info.bit_depth.filter(|bits| *bits > 0) {
+            format_parts.push(format!("{bits}-bit"));
+        }
+        if let Some(rate) = info.sample_rate.filter(|rate| *rate > 0) {
+            let value = if rate % 1000 == 0 {
+                format!("{} kHz", rate / 1000)
+            } else if rate >= 1000 {
+                format!("{:.1} kHz", rate as f64 / 1000.0)
+            } else {
+                format!("{rate} Hz")
+            };
+            format_parts.push(value);
+        }
+        if !format_parts.is_empty() {
+            lines.push(info_line("Format".into(), format_parts.join(" · "), dim, fg));
+        }
+
+        let mut audio_parts = Vec::new();
+        if let Some(rate) = info.bit_rate.filter(|rate| *rate > 0) {
+            audio_parts.push(format!("{} kbps", (rate + 500) / 1000));
+        }
+        if let Some(channels) = info.channels {
+            let value = if info.channel_layout.is_empty() {
+                format!("{channels} ch")
+            } else {
+                format!("{channels} ch ({})", info.channel_layout)
+            };
+            audio_parts.push(value);
+        }
+        if !audio_parts.is_empty() {
+            lines.push(info_line("Audio".into(), audio_parts.join(" · "), dim, fg));
+        }
+
+        if let Some(duration) = info.duration.filter(|d| *d > 0.0) {
+            let value = match info.size {
+                Some(size) => format!("{} · {}", format_time(duration), human_size(size)),
+                None => format_time(duration),
+            };
+            lines.push(info_line("Duration".into(), value, dim, fg));
+        } else if let Some(size) = info.size {
+            lines.push(info_line("Size".into(), human_size(size), dim, fg));
+        }
+        if info.has_cover {
+            lines.push(info_line("Cover".into(), "embedded".into(), dim, fg));
+        }
+
+        let mut extra: Vec<(String, String)> = info
+            .tags
+            .iter()
+            .filter(|(key, value)| {
+                let lower = key.to_ascii_lowercase();
+                !value.trim().is_empty()
+                    && !used.contains(&lower)
+                    && !lower.ends_with("sort")
+                    && !lower.starts_with("replaygain")
+                    && !matches!(lower.as_str(), "encoded_by" | "encoder" | "lyrics")
+            })
+            .cloned()
+            .collect();
+        extra.sort_by(|a, b| {
+            tag_rank(&a.0)
+                .cmp(&tag_rank(&b.0))
+                .then_with(|| a.0.to_ascii_lowercase().cmp(&b.0.to_ascii_lowercase()))
+        });
+        for (key, value) in extra {
+            lines.push(info_line(tag_label(&key), value, dim, fg));
+        }
+
+        let file = std::path::Path::new(&info.path)
+            .file_name()
+            .map(|name| name.to_string_lossy().to_string())
+            .unwrap_or_default();
+        if !file.is_empty() {
+            lines.push(info_line("File".into(), file, dim, fg));
+        }
+        lines.push(Line::from(Span::styled(info.path.clone(), dim)));
+        lines
     }
 
     fn draw_progress(&self, frame: &mut Frame, area: Rect) {
@@ -5495,6 +5728,78 @@ fn name_spans(text: String, base: Style, paren: Color) -> Vec<Span<'static>> {
 
 fn display_title(value: &str) -> String {
     value.replace('_', " ")
+}
+
+fn info_line(label: String, value: String, label_style: Style, value_style: Style) -> Line<'static> {
+    Line::from(vec![
+        Span::styled(format!("{label}: "), label_style),
+        Span::styled(value, value_style),
+    ])
+}
+
+fn tag_rank(key: &str) -> usize {
+    match key.to_ascii_lowercase().as_str() {
+        "artist" => 0,
+        "album" => 1,
+        "album_artist" | "albumartist" => 2,
+        "date" | "year" => 3,
+        "genre" => 4,
+        "track" | "tracknumber" => 5,
+        "disc" | "discnumber" => 6,
+        "composer" => 7,
+        "comment" => 8,
+        "publisher" | "label" => 9,
+        "copyright" => 10,
+        "encoder" => 20,
+        _ => 50,
+    }
+}
+
+fn tag_label(key: &str) -> String {
+    let known = match key.to_ascii_lowercase().as_str() {
+        "artist" => Some("Artist"),
+        "album" => Some("Album"),
+        "album_artist" | "albumartist" => Some("Album Artist"),
+        "track" | "tracknumber" => Some("Track"),
+        "disc" | "discnumber" => Some("Disc"),
+        "date" | "year" => Some("Date"),
+        "genre" => Some("Genre"),
+        "composer" => Some("Composer"),
+        "comment" => Some("Comment"),
+        "publisher" | "label" => Some("Label"),
+        "copyright" => Some("Copyright"),
+        "encoder" => Some("Encoder"),
+        _ => None,
+    };
+    if let Some(label) = known {
+        return label.to_string();
+    }
+    key.split(|c: char| c == '_' || c == '-' || c == ' ')
+        .filter(|word| !word.is_empty())
+        .map(|word| {
+            let mut chars = word.chars();
+            match chars.next() {
+                Some(first) => first.to_uppercase().collect::<String>() + &chars.as_str().to_lowercase(),
+                None => String::new(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn human_size(bytes: u64) -> String {
+    const UNITS: [&str; 4] = ["B", "KB", "MB", "GB"];
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024.0 && unit + 1 < UNITS.len() {
+        value /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{bytes} B")
+    } else {
+        format!("{value:.1} {}", UNITS[unit])
+    }
 }
 
 /// Strip common release noise such as file extensions, years, bitrates and
