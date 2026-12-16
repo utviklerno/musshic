@@ -5468,8 +5468,6 @@ fn fit_name(value: &str, max: usize) -> String {
     }
 }
 
-const PAREN_GREY: Color = Color::Rgb(0x77, 0x77, 0x77);
-
 /// Split a title so balanced `( ... )` groups, including the parentheses,
 /// render in grey while the rest keeps the caller's style.
 fn name_spans(text: String, base: Style, paren: Color) -> Vec<Span<'static>> {
