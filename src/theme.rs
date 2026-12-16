@@ -29,6 +29,63 @@ pub struct Theme {
 }
 
 impl Theme {
+    /// True when the accent is green, such as Terminal Green or a green
+    /// Omarchy theme.
+    pub fn is_green(&self) -> bool {
+        match self.accent {
+            Color::Rgb(r, g, b) => g >= r.saturating_add(20) && g >= b.saturating_add(10),
+            _ => false,
+        }
+    }
+
+    pub fn header_bg(&self) -> Color {
+        if self.is_green() {
+            blend(self.bg, self.accent, 0.12)
+        } else {
+            rgb("#333333")
+        }
+    }
+
+    pub fn header_fg(&self) -> Color {
+        if self.is_green() {
+            blend(self.fg, self.accent, 0.55)
+        } else {
+            Color::White
+        }
+    }
+
+    pub fn track_text(&self) -> Color {
+        if self.is_green() {
+            blend(self.accent, self.bg, 0.15)
+        } else {
+            rgb("#dddddd")
+        }
+    }
+
+    pub fn track_playing(&self) -> Color {
+        if self.is_green() {
+            blend(self.fg, self.accent, 0.60)
+        } else {
+            Color::White
+        }
+    }
+
+    pub fn paren_color(&self) -> Color {
+        if self.is_green() {
+            blend(self.accent, self.bg, 0.35)
+        } else {
+            rgb("#777777")
+        }
+    }
+
+    pub fn hint_text(&self) -> Color {
+        if self.is_green() {
+            blend(self.fg, self.accent, 0.60)
+        } else {
+            rgb("#eeeeee")
+        }
+    }
+
     /// Colour for a top help key badge. Rainbow themes cycle through pride
     /// colours; every other theme uses its accent.
     pub fn badge_color(&self, index: usize) -> Color {
@@ -519,6 +576,19 @@ mod tests {
         assert_ne!(lgbt.badge_color(0), lgbt.badge_color(1));
         assert_eq!(lgbt.badge_color(0), lgbt.badge_color(6));
         assert_eq!(pink.badge_color(0), pink.accent);
+    }
+
+    #[test]
+    fn green_theme_uses_green_chrome() {
+        let green = builtin_terminal_green("Terminal Green");
+        assert!(green.is_green());
+        assert_ne!(green.header_bg(), rgb("#333333"));
+        assert_ne!(green.track_text(), rgb("#dddddd"));
+        assert_ne!(green.paren_color(), rgb("#777777"));
+
+        let dark = builtin_dark("dark");
+        assert!(!dark.is_green());
+        assert_eq!(dark.header_bg(), rgb("#333333"));
     }
 
     #[test]

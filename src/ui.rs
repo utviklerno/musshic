@@ -3844,9 +3844,9 @@ impl App {
             .map(|track| track.path == path)
             .unwrap_or(false)
         {
-            TRACK_PLAYING
+            self.theme.track_playing()
         } else {
-            TRACK_TEXT
+            self.theme.track_text()
         }
     }
 
@@ -3895,6 +3895,8 @@ impl App {
     }
 
     fn draw_header(&self, frame: &mut Frame, area: Rect) {
+        let header_bg = self.theme.header_bg();
+        let header_fg = self.theme.header_fg();
         let spans = vec![
             Span::styled(
                 " Musshic ",
@@ -3906,13 +3908,13 @@ impl App {
             Span::styled(
                 format!(" {} ", self.transport.label),
                 Style::default()
-                    .bg(HEADER_BG)
-                    .fg(Color::White)
+                    .bg(header_bg)
+                    .fg(header_fg)
                     .add_modifier(Modifier::BOLD),
             ),
         ];
         frame.render_widget(
-            Paragraph::new(Line::from(spans)).style(Style::default().bg(HEADER_BG)),
+            Paragraph::new(Line::from(spans)).style(Style::default().bg(header_bg)),
             area,
         );
     }
@@ -3931,8 +3933,9 @@ impl App {
             spans.extend(name_spans(
                 self.title(&track.title),
                 Style::default()
-                    .fg(TRACK_PLAYING)
+                    .fg(self.theme.track_playing())
                     .add_modifier(Modifier::BOLD),
+                self.theme.paren_color(),
             ));
         } else {
             spans.push(Span::styled(
@@ -4050,6 +4053,7 @@ impl App {
             .title(Line::from(name_spans(
                 title,
                 Style::default().fg(self.theme.accent),
+                self.theme.paren_color(),
             )))
             .style(Style::default().bg(self.theme.bg));
         if let Some(summary) = &summary {
@@ -4118,6 +4122,7 @@ impl App {
                         spans.extend(name_spans(
                             name,
                             Style::default().fg(self.theme.accent),
+                            self.theme.paren_color(),
                         ));
                         spans.push(Span::raw(" "));
                         ListItem::new(Line::from(spans))
@@ -4143,6 +4148,7 @@ impl App {
                         spans.extend(name_spans(
                             name,
                             Style::default().fg(self.theme.accent),
+                            self.theme.paren_color(),
                         ));
                         spans.push(Span::raw(" ".repeat(gap)));
                         spans.push(Span::styled(
@@ -4181,6 +4187,7 @@ impl App {
                     spans.extend(name_spans(
                         name,
                         Style::default().fg(self.track_color(&entry.path)),
+                        self.theme.paren_color(),
                     ));
                     spans.push(Span::raw(" ".repeat(gap)));
                     spans.push(Span::styled(
@@ -4300,10 +4307,11 @@ impl App {
                     spans.extend(name_spans(
                         name,
                         Style::default().fg(if playing {
-                            TRACK_PLAYING
+                            self.theme.track_playing()
                         } else {
-                            TRACK_TEXT
+                            self.theme.track_text()
                         }),
+                        self.theme.paren_color(),
                     ));
                     spans.push(Span::raw(" ".repeat(gap)));
                     spans.push(Span::styled(
@@ -4367,7 +4375,11 @@ impl App {
                             Style::default().fg(self.theme.dim),
                         ),
                     ];
-                    spans.extend(name_spans(label, Style::default().fg(self.theme.fg)));
+                    spans.extend(name_spans(
+                        label,
+                        Style::default().fg(self.theme.fg),
+                        self.theme.paren_color(),
+                    ));
                     spans.push(Span::raw(" "));
                     return ListItem::new(Line::from(spans));
                 };
@@ -4390,7 +4402,11 @@ impl App {
                         Style::default().fg(self.theme.dim),
                     ),
                 ];
-                spans.extend(name_spans(label, Style::default().fg(self.theme.fg)));
+                spans.extend(name_spans(
+                    label,
+                    Style::default().fg(self.theme.fg),
+                    self.theme.paren_color(),
+                ));
                 spans.push(Span::raw(" ".repeat(gap)));
                 spans.push(Span::styled(
                     heart,
@@ -4613,7 +4629,11 @@ impl App {
                             Span::raw(" "),
                             Span::styled(icon, Style::default().fg(self.theme.dim)),
                         ];
-                        spans.extend(name_spans(label, Style::default().fg(color)));
+                        spans.extend(name_spans(
+                            label,
+                            Style::default().fg(color),
+                            self.theme.paren_color(),
+                        ));
                         spans.push(Span::raw(" "));
                         ListItem::new(Line::from(spans))
                     })
@@ -5185,12 +5205,8 @@ fn level_artist(level: &FilterLevel) -> String {
     }
 }
 
-const HEADER_BG: ratatui::style::Color = ratatui::style::Color::Rgb(0x33, 0x33, 0x33);
-const TRACK_TEXT: ratatui::style::Color = ratatui::style::Color::Rgb(0xdd, 0xdd, 0xdd);
-const TRACK_PLAYING: ratatui::style::Color = ratatui::style::Color::White;
 const HEART_LIKED: ratatui::style::Color = ratatui::style::Color::Rgb(0xE0, 0x30, 0x30);
 const HINT_DESC_BG: ratatui::style::Color = ratatui::style::Color::Rgb(0x11, 0x11, 0x11);
-const HINT_FG: ratatui::style::Color = ratatui::style::Color::Rgb(0xee, 0xee, 0xee);
 
 fn hint_width(key: &str, description: &str) -> usize {
     key.chars().count() + description.chars().count() + 4
@@ -5214,7 +5230,7 @@ fn hint_spans(
         ),
         Span::styled(
             format!(" {description} "),
-            Style::default().bg(label_bg).fg(HINT_FG),
+            Style::default().bg(label_bg).fg(theme.hint_text()),
         ),
     ]
 }
@@ -5452,7 +5468,7 @@ const PAREN_GREY: Color = Color::Rgb(0x77, 0x77, 0x77);
 
 /// Split a title so balanced `( ... )` groups, including the parentheses,
 /// render in grey while the rest keeps the caller's style.
-fn name_spans(text: String, base: Style) -> Vec<Span<'static>> {
+fn name_spans(text: String, base: Style, paren: Color) -> Vec<Span<'static>> {
     let chars: Vec<char> = text.chars().collect();
     let mut spans = Vec::new();
     let mut plain = String::new();
@@ -5464,7 +5480,7 @@ fn name_spans(text: String, base: Style) -> Vec<Span<'static>> {
                     spans.push(Span::styled(std::mem::take(&mut plain), base));
                 }
                 let group: String = chars[index..=index + offset + 1].iter().collect();
-                spans.push(Span::styled(group, base.fg(PAREN_GREY)));
+                spans.push(Span::styled(group, base.fg(paren)));
                 index += offset + 2;
                 continue;
             }
@@ -5674,18 +5690,19 @@ mod tests {
         let spans = name_spans(
             "01 - Personal Jesus ( Pump mix )".to_string(),
             Style::default(),
+            PAREN_GREY,
         );
         assert_eq!(spans.len(), 2);
         assert_eq!(spans[0].content, "01 - Personal Jesus ");
         assert_eq!(spans[1].content, "( Pump mix )");
         assert_eq!(spans[1].style.fg, Some(PAREN_GREY));
 
-        let spans = name_spans("A (x) B (y)".to_string(), Style::default());
+        let spans = name_spans("A (x) B (y)".to_string(), Style::default(), PAREN_GREY);
         assert_eq!(spans.len(), 4);
         assert_eq!(spans[1].style.fg, Some(PAREN_GREY));
         assert_eq!(spans[3].style.fg, Some(PAREN_GREY));
 
-        let spans = name_spans("unclosed ( bracket".to_string(), Style::default());
+        let spans = name_spans("unclosed ( bracket".to_string(), Style::default(), PAREN_GREY);
         assert_eq!(spans.len(), 1);
         assert_eq!(spans[0].content, "unclosed ( bracket");
     }
