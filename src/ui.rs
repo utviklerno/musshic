@@ -5665,10 +5665,12 @@ fn centered_rect(percent_x: u16, percent_y: u16, area: Rect) -> Rect {
 
 #[cfg(test)]
 mod tests {
-    use super::{clean_title, draw_peak_marker, folder_cmp, name_spans, natural_cmp, PeakStyle, PAREN_GREY};
+    use super::{clean_title, draw_peak_marker, folder_cmp, name_spans, natural_cmp, PeakStyle};
     use ratatui::buffer::Buffer;
     use ratatui::layout::Rect;
-    use ratatui::style::Style;
+    use ratatui::style::{Color, Style};
+
+    const PAREN_GREY: Color = Color::Rgb(0x77, 0x77, 0x77);
 
     #[test]
     fn clean_titles_strip_release_noise() {
