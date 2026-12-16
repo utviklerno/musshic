@@ -5219,7 +5219,11 @@ fn hint_spans(
     badge_index: usize,
 ) -> Vec<Span<'static>> {
     let key_bg = theme.badge_color(badge_index);
-    let label_bg = crate::theme::blend(key_bg, HINT_DESC_BG, 0.70);
+    let label_bg = if theme.is_green() {
+        theme.header_bg()
+    } else {
+        crate::theme::blend(key_bg, HINT_DESC_BG, 0.70)
+    };
     vec![
         Span::styled(
             format!(" {key} "),

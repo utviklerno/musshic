@@ -40,7 +40,9 @@ impl Theme {
 
     pub fn header_bg(&self) -> Color {
         if self.is_green() {
-            blend(self.bg, self.accent, 0.12)
+            // Always base this on a near-black green so green Omarchy themes
+            // with neutral backgrounds still get a dark green title bar.
+            blend(rgb("#030803"), self.accent, 0.12)
         } else {
             rgb("#333333")
         }
