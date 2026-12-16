@@ -5083,9 +5083,6 @@ impl App {
                 let lines = vec![
                     Line::from(Span::styled("keys", Style::default().fg(self.theme.accent).add_modifier(Modifier::BOLD))),
                     Line::from(""),
-                    Line::from(format!("icons            {}", self.icons.label())),
-                    Line::from(format!("peaks            {}", self.peak_style.label())),
-                    Line::from(""),
                     Line::from("j / k, ↑ / ↓     move"),
                     Line::from("pgup / pgdn      move one page"),
                     Line::from("enter / l        open folder or play track"),
