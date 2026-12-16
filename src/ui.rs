@@ -3832,7 +3832,7 @@ impl App {
         self.draw_header(frame, layout[2]);
         let columns = Layout::default()
             .direction(Direction::Horizontal)
-            .constraints([Constraint::Ratio(3, 4), Constraint::Ratio(1, 4)])
+            .constraints([Constraint::Ratio(7, 10), Constraint::Ratio(3, 10)])
             .split(layout[4]);
         if self.filter.is_some() {
             self.draw_filter(frame, columns[0]);
